@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { expect, it } from "vitest";
 import { migrate, PostgresStore } from "../../src/adapters/postgres/index.js";
 import { PostgresShardAccess } from "../../src/adapters/postgres/shard-access.js";
+import { PermissionExpiredError } from "../../src/core/index.js";
 import type {
   Registration,
   SealedToken,
@@ -88,6 +89,25 @@ describePostgres("PostgresStore", () => {
     } finally {
       await pool().query(`DROP SCHEMA ${schema} CASCADE`);
     }
+  });
+
+  it("saves nothing if the permission ends while a change waits", async () => {
+    const store = await openStore();
+    const { deviceId, credentialHash } = await enroll(store.forShard(shard));
+    const lock = new PostgresShardAccess(connect(), shard);
+    let expiresAt = 0;
+    let holder: Promise<void> | undefined;
+    await new Promise<void>((locked) => {
+      holder = lock.write(async () => {
+        expiresAt = Date.now() + 300;
+        locked();
+        await sleep(500);
+      });
+    });
+    const revocation = store.forShard(shard, { expiresAt }).revokeDevice(deviceId);
+    const refused = expect(revocation).rejects.toThrow(PermissionExpiredError);
+    await Promise.all([holder, refused]);
+    expect(await store.forShard(shard).findDevice(credentialHash)).not.toBeNull();
   });
 
   it.each([true, false])(

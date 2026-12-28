@@ -1,0 +1,11 @@
+# Used by `npm run generate`. The output is committed.
+version: v2
+clean: true
+inputs:
+  - directory: proto
+plugins:
+  - local: protoc-gen-es
+    out: src/gen
+    opt:
+      - target=ts
+      - import_extension=js

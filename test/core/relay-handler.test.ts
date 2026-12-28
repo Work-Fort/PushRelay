@@ -23,6 +23,7 @@ function createHandler(relayOrigin = origin) {
     secretBox: unconfiguredSecretBox,
     events: { report: () => {} },
     clientAddress: () => null,
+    permission: null,
   });
 }
 

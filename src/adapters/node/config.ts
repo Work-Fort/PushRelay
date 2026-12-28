@@ -1,4 +1,9 @@
 import { ConfigurationError } from "../../core/index.js";
+import {
+  readFcmBrokerConfig,
+  usesTokenBroker,
+  type FcmBrokerConfig,
+} from "../fcm/config.js";
 import type { ClientAddressConfig } from "./client-address.js";
 
 export type Environment = Readonly<Record<string, string | undefined>>;
@@ -10,10 +15,14 @@ export interface ServerConfig {
   /** The keyring that encrypts provider tokens at rest, as JSON. */
   readonly providerTokenKeys: string;
   /** Null if nothing can be sent with FCM. */
-  readonly fcm: {
-    readonly serviceAccount: string;
-    readonly androidPackage: string;
-  } | null;
+  readonly fcm:
+    | {
+        readonly mode: "service_account";
+        readonly serviceAccount: string;
+        readonly androidPackage: string;
+      }
+    | FcmBrokerConfig
+    | null;
   /** Undefined for all interfaces. */
   readonly host: string | undefined;
   readonly port: number;
@@ -25,13 +34,6 @@ export interface ServerConfig {
 
 /** Reads and checks the environment. Errors name a variable, never its value. */
 export function readServerConfig(env: Environment): ServerConfig {
-  const serviceAccount = env["FCM_SERVICE_ACCOUNT"];
-  const androidPackage = env["FCM_ANDROID_PACKAGE"];
-  if (!serviceAccount !== !androidPackage) {
-    throw new ConfigurationError(
-      "FCM_SERVICE_ACCOUNT and FCM_ANDROID_PACKAGE need each other",
-    );
-  }
   const header = env["CLIENT_IP_HEADER"] || null;
   if (header !== null && !/^[A-Za-z0-9-]+$/.test(header)) {
     throw new ConfigurationError("CLIENT_IP_HEADER is not a header name");
@@ -45,10 +47,7 @@ export function readServerConfig(env: Environment): ServerConfig {
     origin: required(env, "RELAY_ORIGIN"),
     postgresUrl: readPostgresUrl(env),
     providerTokenKeys: required(env, "PROVIDER_TOKEN_KEYS"),
-    fcm:
-      serviceAccount && androidPackage
-        ? { serviceAccount, androidPackage }
-        : null,
+    fcm: readFcm(env),
     host: env["HOST"] || undefined,
     port: integer(env, "PORT", 8080, 0, 65_535),
     clientAddress: {
@@ -60,6 +59,20 @@ export function readServerConfig(env: Environment): ServerConfig {
     shutdownGraceMillis:
       integer(env, "SHUTDOWN_GRACE_SECONDS", 25, 1, 600) * 1000,
   };
+}
+
+function readFcm(env: Environment): ServerConfig["fcm"] {
+  if (usesTokenBroker(env)) return readFcmBrokerConfig(env);
+  const serviceAccount = env["FCM_SERVICE_ACCOUNT"];
+  const androidPackage = env["FCM_ANDROID_PACKAGE"];
+  if (!serviceAccount !== !androidPackage) {
+    throw new ConfigurationError(
+      "FCM_SERVICE_ACCOUNT and FCM_ANDROID_PACKAGE need each other",
+    );
+  }
+  return serviceAccount && androidPackage
+    ? { mode: "service_account", serviceAccount, androidPackage }
+    : null;
 }
 
 export const readPostgresUrl = (env: Environment): string =>

@@ -2,10 +2,17 @@ import {
   advanceKeyRotation,
   createRelayHandler,
   type FcmProviderPort,
+  type RelayDeps,
   type SecretBoxPort,
 } from "../../core/index.js";
+import {
+  readFcmBrokerConfig,
+  usesTokenBroker,
+  type FcmSettings,
+} from "../fcm/config.js";
 import { FcmSender } from "../fcm/fcm-sender.js";
 import { createServiceAccountSigner } from "../fcm/signer.js";
+import { TokenGrants } from "../fcm/token-grants.js";
 import { consoleEvents } from "../console-events.js";
 import { systemClock } from "../system-clock.js";
 import {
@@ -20,17 +27,23 @@ import { DurableObjectStore } from "./durable-object-store.js";
 import type { KeyRotationObject } from "./key-rotation-object.js";
 import type { RateLimiterObject } from "./rate-limiter-object.js";
 import type { RelayStoreObject } from "./relay-store-object.js";
+import {
+  DurableObjectTokenSource,
+  type TokenCoordinatorObject,
+} from "./token-coordinator-object.js";
 
 export { KeyRotationObject } from "./key-rotation-object.js";
 export { RateLimiterObject } from "./rate-limiter-object.js";
 export { RelayStoreObject } from "./relay-store-object.js";
+export { TokenCoordinatorObject } from "./token-coordinator-object.js";
 
-export interface Env {
+export interface Env extends FcmSettings {
   /** The relay's public origin, for example "https://relay.example.com". */
   readonly RELAY_ORIGIN: string;
   readonly RELAY_STORE: DurableObjectNamespace<RelayStoreObject>;
   readonly RATE_LIMITER: DurableObjectNamespace<RateLimiterObject>;
   readonly KEY_ROTATION: DurableObjectNamespace<KeyRotationObject>;
+  readonly TOKEN_COORDINATOR: DurableObjectNamespace<TokenCoordinatorObject>;
   /**
    * Secret: the keyring that encrypts provider tokens at rest, as JSON. See
    * AesGcmSecretBox.create.
@@ -40,13 +53,23 @@ export interface Env {
   readonly FCM_SERVICE_ACCOUNT?: string;
   /** The Android app that gets pushes, for example "com.example.app". */
   readonly FCM_ANDROID_PACKAGE?: string;
+  /** Instead of the service account: the token broker's origin. */
+  readonly FCM_TOKEN_BROKER_ORIGIN?: string;
+  readonly FCM_TOKEN_BROKER_ENVIRONMENT?: string;
+  /** Secret: the keys that sign requests to the broker. See parseCallerKeys. */
+  readonly FCM_TOKEN_BROKER_KEYS?: string;
+  /** The Firebase project that the broker's tokens are for. */
+  readonly FCM_PROJECT_ID?: string;
 }
 
 /** Kept between requests, for its access token. */
 let fcmSender: FcmSender | undefined;
+let tokenGrants: TokenGrants | undefined;
+
+const outgoingFetch = (request: Request) => fetch(request);
 
 /** Fails only when something is sent, so the rest works without FCM. */
-const fcm = (env: Env): FcmProviderPort => ({
+const fcmWithServiceAccount = (env: Env): FcmProviderPort => ({
   provider: "fcm",
   send: async (message) => {
     const { FCM_SERVICE_ACCOUNT, FCM_ANDROID_PACKAGE } = env;
@@ -57,11 +80,43 @@ const fcm = (env: Env): FcmProviderPort => ({
       signer: createServiceAccountSigner(FCM_SERVICE_ACCOUNT),
       androidPackage: FCM_ANDROID_PACKAGE,
       clock: systemClock,
-      fetch: (request) => fetch(request),
+      fetch: outgoingFetch,
     });
     return fcmSender.send(message);
   },
 });
+
+type FcmPorts = Pick<RelayDeps, "fcm" | "permission">;
+
+/** Without a token broker, nothing needs a permission to act. */
+function fcmPorts(env: Env): FcmPorts {
+  if (!usesTokenBroker(env)) {
+    return { fcm: fcmWithServiceAccount(env), permission: null };
+  }
+  try {
+    if (!tokenGrants || !fcmSender) {
+      const { projectId, androidPackage } = readFcmBrokerConfig(env);
+      tokenGrants = new TokenGrants(
+        projectId,
+        new DurableObjectTokenSource(env.TOKEN_COORDINATOR),
+        systemClock,
+      );
+      fcmSender = new FcmSender({
+        accessTokens: tokenGrants,
+        androidPackage,
+        clock: systemClock,
+        fetch: outgoingFetch,
+      });
+    }
+    return { fcm: fcmSender, permission: tokenGrants };
+  } catch (error) {
+    // Refuses every request that needs a permission, and not only sends.
+    const acquire = async () => {
+      throw error;
+    };
+    return { fcm: unconfiguredFcm, permission: { acquire } };
+  }
+}
 
 const secretBox = async (env: Env): Promise<SecretBoxPort> =>
   env.PROVIDER_TOKEN_KEYS
@@ -73,7 +128,7 @@ export default {
     const handle = createRelayHandler({
       origin: env.RELAY_ORIGIN,
       store: new DurableObjectStore(env.RELAY_STORE),
-      fcm: fcm(env),
+      ...fcmPorts(env),
       apns: unconfiguredApns,
       clock: systemClock,
       rateLimiter: new DurableObjectRateLimiter(env.RATE_LIMITER),

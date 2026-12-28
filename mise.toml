@@ -13,7 +13,7 @@ outputs = ["node_modules/.package-lock.json"]
 
 [tasks.ci]
 description = "Run every check"
-depends = ["typecheck", "check-boundary", "test", "build"]
+depends = ["typecheck", "check-boundary", "check-generated", "test", "build"]
 
 [tasks.test]
 description = "Run the unit tests, the Worker's tests in workerd and the PostgreSQL tests"
@@ -29,6 +29,11 @@ run = "npm run typecheck"
 description = "Refuse imports that make the core less portable"
 depends = ["install"]
 run = "npm run check-boundary"
+
+[tasks.check-generated]
+description = "Check the Proto files, and that src/gen is generated from them"
+depends = ["install"]
+run = "npm run check-generated"
 
 [tasks.build]
 description = "Bundle the Worker without deploying it"

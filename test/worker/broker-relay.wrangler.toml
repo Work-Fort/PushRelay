@@ -1,0 +1,25 @@
+# The real Worker, with a token broker and an FCM that are fakes. Never deployed.
+name = "push-relay-broker-test"
+main = "broker-relay.ts"
+compatibility_date = "2026-12-01"
+send_metrics = false
+
+[[durable_objects.bindings]]
+name = "RELAY_STORE"
+class_name = "RelayStoreObject"
+
+[[durable_objects.bindings]]
+name = "RATE_LIMITER"
+class_name = "RateLimiterObject"
+
+[[durable_objects.bindings]]
+name = "KEY_ROTATION"
+class_name = "KeyRotationObject"
+
+[[durable_objects.bindings]]
+name = "TOKEN_COORDINATOR"
+class_name = "TokenCoordinatorObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayStoreObject", "RateLimiterObject", "KeyRotationObject", "TokenCoordinatorObject"]

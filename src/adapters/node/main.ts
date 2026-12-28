@@ -1,11 +1,14 @@
 import {
   ConfigurationError,
   SnapshotError,
-  type FcmProviderPort,
+  type RelayDeps,
 } from "../../core/index.js";
 import { consoleEvents } from "../console-events.js";
 import { FcmSender } from "../fcm/fcm-sender.js";
 import { createServiceAccountSigner } from "../fcm/signer.js";
+import { TokenBroker } from "../fcm/token-broker.js";
+import { TokenCoordinator } from "../fcm/token-coordinator.js";
+import { TokenGrants } from "../fcm/token-grants.js";
 import {
   createPool,
   isSchemaReady,
@@ -30,23 +33,41 @@ const usage = `Usage:
 const print = (value: object) => console.log(JSON.stringify(value));
 
 /**
- * The only place that decides who signs for FCM. Another custody of the key is
- * another FcmSigner here.
+ * The only place that decides how to get access tokens for FCM. Another custody
+ * of the service account's key is another FcmSigner here.
  */
-function createFcm(fcm: ServerConfig["fcm"]): FcmProviderPort {
-  if (!fcm) return unconfiguredFcm;
-  return new FcmSender({
-    signer: createServiceAccountSigner(fcm.serviceAccount),
+function createFcm(
+  fcm: ServerConfig["fcm"],
+): Pick<RelayDeps, "fcm" | "permission"> {
+  if (!fcm) return { fcm: unconfiguredFcm, permission: null };
+  const common = {
     androidPackage: fcm.androidPackage,
     clock: systemClock,
-    fetch: (request) => fetch(request),
-  });
+    fetch: (request: Request) => fetch(request),
+  };
+  if (fcm.mode === "service_account") {
+    const signer = createServiceAccountSigner(fcm.serviceAccount);
+    return { fcm: new FcmSender({ signer, ...common }), permission: null };
+  }
+  const grants = new TokenGrants(
+    fcm.projectId,
+    new TokenCoordinator(
+      new TokenBroker(fcm.broker, systemClock, common.fetch),
+      systemClock,
+      consoleEvents,
+    ),
+    systemClock,
+  );
+  return {
+    fcm: new FcmSender({ accessTokens: grants, ...common }),
+    permission: grants,
+  };
 }
 
 async function serve(): Promise<void> {
   const config = readServerConfig(process.env);
   const server = await startRelayServer(config, {
-    fcm: createFcm(config.fcm),
+    ...createFcm(config.fcm),
     events: consoleEvents,
   });
   const stop = (signal: string) => {
@@ -65,6 +86,7 @@ async function serve(): Promise<void> {
     type: "listening",
     port: server.port,
     fcm: config.fcm ? "configured" : "unconfigured",
+    fcmMode: config.fcm?.mode ?? null,
   });
 }
 

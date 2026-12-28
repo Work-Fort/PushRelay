@@ -21,6 +21,11 @@ RELAY_ORIGIN = "http://localhost:8787"
 #                       key 32 random bytes, base64url without padding.
 #   FCM_SERVICE_ACCOUNT the JSON key file of a service account that may send with
 #                       FCM. Also needs the variable FCM_ANDROID_PACKAGE.
+#   FCM_TOKEN_BROKER_KEYS
+#                       instead of FCM_SERVICE_ACCOUNT, the keys that sign
+#                       requests to a token broker. Also needs the variables
+#                       FCM_TOKEN_BROKER_ORIGIN, FCM_TOKEN_BROKER_ENVIRONMENT,
+#                       FCM_PROJECT_ID and FCM_ANDROID_PACKAGE.
 
 # Seals stored provider tokens with the active key again, a part each time.
 [triggers]
@@ -49,3 +54,13 @@ class_name = "KeyRotationObject"
 [[migrations]]
 tag = "v3"
 new_sqlite_classes = ["KeyRotationObject"]
+
+# One object, which keeps the token broker's current token in memory only. Unused
+# without a broker. Its class needs a migration, but it never stores anything.
+[[durable_objects.bindings]]
+name = "TOKEN_COORDINATOR"
+class_name = "TokenCoordinatorObject"
+
+[[migrations]]
+tag = "v4"
+new_sqlite_classes = ["TokenCoordinatorObject"]

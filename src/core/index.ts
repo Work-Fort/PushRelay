@@ -5,6 +5,8 @@ export * from "./domain/models.js";
 export * from "./domain/sealed-token.js";
 export * from "./domain/shard-snapshot.js";
 export * from "./http/outbound.js";
+export { parseOrigin } from "./http/origin.js";
+export { readTextWithin } from "./http/read-text.js";
 export {
   createRelayHandler,
   relayPaths,

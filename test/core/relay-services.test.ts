@@ -58,6 +58,7 @@ beforeEach(async () => {
     secretBox: await openBox("k1"),
     events: { report: (event: RelayEvent) => events.push(event) },
     clientAddress: () => "192.0.2.1",
+    permission: null,
   };
   const relay: TestRelay = {
     origin,

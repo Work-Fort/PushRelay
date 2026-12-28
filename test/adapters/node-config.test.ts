@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { clientAddressOf } from "../../src/adapters/node/client-address.js";
 import { readServerConfig } from "../../src/adapters/node/config.js";
 import { ConfigurationError } from "../../src/core/index.js";
+import { brokerSettings } from "../support/fake-token-broker.js";
 
 const minimal = {
   RELAY_ORIGIN: "https://relay.example.com",
@@ -40,6 +41,28 @@ describe("the server's configuration", () => {
     const read = () => readServerConfig({ ...minimal, ...change });
     expect(read).toThrow(ConfigurationError);
     expect(read).not.toThrow(/hidden/);
+  });
+});
+
+describe("how the server gets access tokens", () => {
+  it("is a service account or a token broker, never both", () => {
+    const androidPackage = "com.example.app";
+    const account = { FCM_SERVICE_ACCOUNT: "hidden" };
+    const read = (change: object) =>
+      readServerConfig({ ...minimal, ...change }).fcm;
+    expect(read({ ...account, FCM_ANDROID_PACKAGE: androidPackage })).toEqual({
+      mode: "service_account",
+      serviceAccount: "hidden",
+      androidPackage,
+    });
+    expect(read(brokerSettings("w1"))).toMatchObject({
+      mode: "token_broker",
+      androidPackage,
+    });
+    const both = () => read({ ...account, ...brokerSettings("w1") });
+    expect(both).toThrow(ConfigurationError);
+    expect(both).not.toThrow(/hidden/);
+    expect(() => read({ FCM_PROJECT_ID: "example" })).toThrow(ConfigurationError);
   });
 });
 

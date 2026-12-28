@@ -23,10 +23,12 @@ The FCM sender is tested against a fake of Google's API, not yet with a real Fir
 | `src/core/` | The relay itself: domain, ports and HTTP handler (`createRelayHandler`). Only Web Fetch and Web Crypto. |
 | `src/adapters/memory/` | In-memory ports for tests |
 | `src/adapters/webcrypto/` | AES-GCM encryption of stored provider tokens, with a keyring |
-| `src/adapters/fcm/` | FCM HTTP v1 sender, with its OAuth 2.0 access tokens. `FcmSigner` is where another custody of the key plugs in. |
+| `src/adapters/fcm/` | FCM HTTP v1 sender. Gets its access tokens with a service account, where `FcmSigner` is where another custody of the key plugs in, or from a [token broker](#token-broker). |
 | `src/adapters/cloudflare/` | Worker entrypoint, with storage, rate limits and the key rotation's cursor in SQLite-backed Durable Objects |
 | `src/adapters/postgres/` | The same storage, rate limits and cursor in PostgreSQL, for Node.js. Not in the Worker. |
 | `src/adapters/node/` | HTTP server and snapshot commands for Node.js, the entrypoint of the `Dockerfile` |
+| `proto/` | The contract with a token broker, `token.proto`. `npm run generate` makes `src/gen/` from it. |
+| `test/support/fake-token-broker.ts` | A strict token broker for tests, written from the contract alone |
 | `test/postgres/container-rehearsal.test.ts` | A whole switchover from the Worker to the Node.js server |
 | `test/support/store-contract.ts` | What every storage adapter has to do, run against all three |
 | `test/support/key-rotation-contract.ts` | What rewrapping stored tokens has to do, run against all three |
@@ -76,6 +78,7 @@ With [mise](https://mise.jdx.dev):
 mise run ci              # everything below
 mise run typecheck
 mise run check-boundary
+mise run check-generated # src/gen/ is what proto/ says
 mise run test
 mise run build           # bundle the Worker, without deploying
 docker build .           # the container image; CI also starts it
@@ -98,7 +101,33 @@ Of the Worker. The container has [some more](docs/container-deployment.md#config
 | `FCM_SERVICE_ACCOUNT` | secret | The JSON key file of a Google service account that may send with FCM. Its project is the only one used. |
 | `FCM_ANDROID_PACKAGE` | variable | The only Android app that gets pushes, such as `com.example.app`. |
 
-Without both FCM settings, Android devices can't enroll or be woken.
+| `FCM_TOKEN_BROKER_ORIGIN` | variable | The origin of a [token broker](#token-broker), such as `https://token.example.com`. |
+| `FCM_TOKEN_BROKER_ENVIRONMENT` | variable | The environment that the broker serves, such as `production`. Part of what is signed. |
+| `FCM_TOKEN_BROKER_KEYS` | secret | The keys that sign requests to the broker. |
+| `FCM_PROJECT_ID` | variable | The Firebase project that the broker's tokens are for. |
+
+Set either `FCM_SERVICE_ACCOUNT` or the four settings of a token broker, and `FCM_ANDROID_PACKAGE` with both. Without them, Android devices can't enroll or be woken. With both, or with only some of the broker's, every API request gets a `500`: the relay never chooses between them or falls back.
+
+## Token broker
+
+Instead of holding a service account's key, the relay can ask a service of yours for access tokens. Use this if several deployments exist of which only one may be active, or if no Google key may exist. Self-hosted relays usually don't need it. This repository has the contract, [`token.proto`](proto/workfort/pushrelay/token/v1/token.proto), and the client, but no such service.
+
+- **Requests** are signed with HMAC-SHA-384 and work once. They say nothing about devices or messages. Redirects are refused.
+- **Tokens stay in memory.** On Cloudflare, one `TokenCoordinatorObject` asks for all isolates, and never uses its storage. The container does the same inside its process. Each has at most one request to the broker open. Several containers each ask for themselves.
+- **Permission to act:** each answer also says until when the relay may change anything. Enrollment, token rotation, registration, revocation and wakes all need that. It is checked before the change, again in the store as the change is saved, and before it is confirmed.
+- **Without a token or permission** the answer is a `503`, with `Retry-After` if the broker gave one, **also for a revocation**. A client must not show a revocation as done until it got a `204`. Nothing is queued, no device is invalidated, and credentials aren't looked at, so a relay that isn't active never calls one unknown.
+- A new process or an evicted object knows nothing. It asks the broker first, and answers `503` if that fails.
+- Rewrapping stored tokens with a new encryption key and deleting what has expired go on without a permission. They change nothing that a client was told.
+
+`FCM_TOKEN_BROKER_KEYS` has one or two keys, of which the active one signs:
+
+```json
+{"active":"c1","keys":{"c1":"<48 random bytes, base64url without padding>"}}
+```
+
+To replace `c1`, let the broker accept `c2` too, deploy the relay with `c2` active, check that a `token_broker_failed` event doesn't follow, and then remove `c1` from the broker. The relay never tries its other key by itself.
+
+A `token_broker_failed` event in the log has only a `reason`, such as `not_active`, `not_authenticated` or `unreachable`.
 
 ## Encryption keys
 
@@ -128,6 +157,7 @@ To replace `k1` with `k2`:
 | FCM's answer | Wake |
 |---|---|
 | `404` with the FCM error `UNREGISTERED` | `410`, and the token's generation is dead until the device rotates its token |
+| `401` | One new access token is tried. If FCM refuses that too, `500` |
 | `429`, `5xx`, timeout | `503`, with `Retry-After` if known |
 | Everything else, such as refused credentials or a `404` without that error | `500`; nothing is invalidated |
 

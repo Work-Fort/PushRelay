@@ -17,13 +17,14 @@ import {
   WakeRequestSchema,
   WakeUrgency,
 } from "@workfort/proto";
-import { RelayError } from "../domain/errors.js";
+import { PermissionExpiredError, RelayError } from "../domain/errors.js";
 import type { Provider } from "../domain/models.js";
 import type {
   ApnsProviderPort,
   ClockPort,
   EventPort,
   FcmProviderPort,
+  PermissionPort,
   RateLimiterPort,
   SecretBoxPort,
   StorePort,
@@ -57,6 +58,11 @@ export interface RelayDeps {
   readonly rateLimiter: RateLimiterPort;
   readonly secretBox: SecretBoxPort;
   readonly events: EventPort;
+  /**
+   * Needed for every change and every wake, if only one of several deployments
+   * may be active. Null for a relay that is always the only one.
+   */
+  readonly permission: PermissionPort | null;
   /**
    * The client's IP address, from a source that the client can't choose. Null if
    * it isn't known; all such requests share one quota.
@@ -120,30 +126,68 @@ export function createRelayHandler(deps: RelayDeps): RelayHandler {
     limits,
   };
 
-  /** A route that anyone may call. */
+  /**
+   * Runs `work` only with a permission to act, whose end the store checks again
+   * as it saves. Nothing is confirmed after its end either.
+   */
+  const permitted = async (
+    work: (services: ServiceDeps) => Promise<Response>,
+  ): Promise<Response> => {
+    if (!deps.permission) return work(services);
+    const permission = await deps.permission.acquire();
+    const hasEnded = () => deps.clock.now() >= permission.expiresAt;
+    if (hasEnded()) throw RelayError.providerUnavailable();
+    let response: Response;
+    try {
+      response = await work({
+        ...services,
+        store: { forShard: (shard) => deps.store.forShard(shard, permission) },
+      });
+    } catch (error) {
+      // An answer such as "revoked" would come from state that may be outdated.
+      const outdated = error instanceof RelayError && hasEnded();
+      throw outdated || error instanceof PermissionExpiredError
+        ? RelayError.providerUnavailable()
+        : error;
+    }
+    if (hasEnded()) throw RelayError.providerUnavailable();
+    return response;
+  };
+
+  /**
+   * A route that anyone may call. The permission comes before the credential: a
+   * relay that isn't active may not know a valid one, and has to say "retry".
+   */
   const open =
-    (handle: (request: Request) => Promise<Response>): RelayHandler =>
+    (
+      handle: (request: Request, services: ServiceDeps) => Promise<Response>,
+    ): RelayHandler =>
     async (request) => {
       await limits.take([
         "manage-address",
         addressKey(deps.clientAddress(request)),
       ]);
-      return handle(request);
+      return permitted((services) => handle(request, services));
     };
 
   /** A route for the holder of a device credential. */
   const managed = (
-    handle: (request: Request, device: AuthenticatedDevice) => Promise<Response>,
+    handle: (
+      request: Request,
+      device: AuthenticatedDevice,
+      services: ServiceDeps,
+    ) => Promise<Response>,
   ): RelayHandler =>
-    open(async (request) =>
+    open(async (request, services) =>
       handle(
         request,
         await authenticateDevice(services, readCredential(request, "Bearer")),
+        services,
       ),
     );
 
   const handlers: Record<RelayPath, RelayHandler> = {
-    "/v1/enrollments": open(async (request) => {
+    "/v1/enrollments": open(async (request, services) => {
       const { message } = await readBody(request, BeginEnrollmentRequestSchema);
       const { pendingHandle, expiresAt } = await beginEnrollment(services, {
         provider: toProvider(message.provider),
@@ -156,7 +200,7 @@ export function createRelayHandler(deps: RelayDeps): RelayHandler {
       });
     }),
 
-    "/v1/enrollments/complete": open(async (request) => {
+    "/v1/enrollments/complete": open(async (request, services) => {
       const { message } = await readBody(
         request,
         CompleteEnrollmentRequestSchema,
@@ -168,7 +212,7 @@ export function createRelayHandler(deps: RelayDeps): RelayHandler {
       );
     }),
 
-    "/v1/token-rotations": managed(async (request, device) => {
+    "/v1/token-rotations": managed(async (request, device, services) => {
       const { message } = await readBody(
         request,
         BeginTokenRotationRequestSchema,
@@ -187,7 +231,7 @@ export function createRelayHandler(deps: RelayDeps): RelayHandler {
       });
     }),
 
-    "/v1/token-rotations/complete": managed(async (request, device) => {
+    "/v1/token-rotations/complete": managed(async (request, device, services) => {
       const { message } = await readBody(
         request,
         CompleteTokenRotationRequestSchema,
@@ -197,7 +241,7 @@ export function createRelayHandler(deps: RelayDeps): RelayHandler {
       });
     }),
 
-    "/v1/registrations": managed(async (request, device) => {
+    "/v1/registrations": managed(async (request, device, services) => {
       const { message, json } = await readBody(
         request,
         CreateRegistrationRequestSchema,
@@ -240,19 +284,21 @@ export function createRelayHandler(deps: RelayDeps): RelayHandler {
         "wake-address",
         addressKey(deps.clientAddress(request)),
       ]);
-      const authorized = await authorizeWake(deps.store, {
-        wakeToken: readCredential(request, "DPoP"),
-        proof: request.headers.get("DPoP"),
-        url: deps.origin + wakePath,
-        now: deps.clock.now(),
+      return permitted(async (services) => {
+        const authorized = await authorizeWake(services.store, {
+          wakeToken: readCredential(request, "DPoP"),
+          proof: request.headers.get("DPoP"),
+          url: deps.origin + wakePath,
+          now: deps.clock.now(),
+        });
+        const idempotencyKey = idempotencyKeyOf(request);
+        const { message } = await readBody(request, WakeRequestSchema);
+        const outcome = await wake(services, authorized, {
+          idempotencyKey,
+          high: message.urgency === WakeUrgency.HIGH,
+        });
+        return emptyResponse(outcome === "duplicate" ? 200 : 202);
       });
-      const idempotencyKey = idempotencyKeyOf(request);
-      const { message } = await readBody(request, WakeRequestSchema);
-      const outcome = await wake(services, authorized, {
-        idempotencyKey,
-        high: message.urgency === WakeUrgency.HIGH,
-      });
-      return emptyResponse(outcome === "duplicate" ? 200 : 202);
     },
   };
 

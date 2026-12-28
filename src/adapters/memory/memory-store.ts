@@ -1,11 +1,14 @@
 import {
   nextCheckpoint,
+  PermissionExpiredError,
   sealedTokenPrefix,
+  shardChanges,
 } from "../../core/index.js";
 import type {
   BeginWake,
   BeginWakeResult,
   ClaimProof,
+  ClockPort,
   CompleteEnrollment,
   CompleteRotation,
   CommitRewrap,
@@ -15,6 +18,7 @@ import type {
   FinishWake,
   KeyRotationStorePort,
   PendingProof,
+  Permission,
   Registration,
   RewrapBatch,
   RewrapCandidate,
@@ -30,6 +34,7 @@ import type {
   StorePort,
   WakeGrant,
 } from "../../core/index.js";
+import { systemClock } from "../system-clock.js";
 
 interface DeviceRow {
   readonly device: Device;
@@ -52,8 +57,11 @@ export class MemoryStore implements StorePort, KeyRotationStorePort {
   readonly #shards = new Map<Shard, MemoryShard>();
   #cursor: Shard | null = null;
 
-  forShard(shard: Shard): ShardStorePort {
-    return this.#shard(shard);
+  constructor(private readonly clock: ClockPort = systemClock) {}
+
+  forShard(shard: Shard, permission?: Permission): ShardStorePort {
+    const store = this.#shard(shard);
+    return permission ? whilePermitted(store, permission, this.clock) : store;
   }
 
   rotationOf(shard: Shard): ShardKeyRotationPort {
@@ -73,6 +81,28 @@ export class MemoryStore implements StorePort, KeyRotationStorePort {
     this.#shards.set(shard, store);
     return store;
   }
+}
+
+/** Checks and changes in one step, because no change awaits anything. */
+function whilePermitted(
+  store: ShardStorePort,
+  { expiresAt }: Permission,
+  clock: ClockPort,
+): ShardStorePort {
+  const changes = new Set<PropertyKey>(shardChanges);
+  return new Proxy(store, {
+    get: (target, name) => {
+      const method = Reflect.get(target, name) as (
+        ...input: unknown[]
+      ) => Promise<unknown>;
+      return async (...input: unknown[]) => {
+        if (changes.has(name) && clock.now() >= expiresAt) {
+          throw new PermissionExpiredError();
+        }
+        return method.apply(target, input);
+      };
+    },
+  });
 }
 
 /**

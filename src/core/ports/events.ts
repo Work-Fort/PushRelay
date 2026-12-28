@@ -3,7 +3,34 @@
  * no field for a message, header, body, credential or provider token, so none
  * can end up in a log.
  */
-export type RelayEvent = InternalErrorEvent | KeyRotationEvent;
+export type RelayEvent =
+  | InternalErrorEvent
+  | KeyRotationEvent
+  | TokenBrokerFailedEvent;
+
+/** No access token and no permission to act came from the token broker. */
+export interface TokenBrokerFailedEvent {
+  readonly type: "token_broker_failed";
+  /** One of a fixed list, never what the broker wrote. */
+  readonly reason: TokenBrokerFailure;
+}
+
+export type TokenBrokerFailure =
+  | "not_authenticated"
+  | "already_used"
+  | "too_old"
+  | "not_active"
+  | "slow_down"
+  | "unavailable"
+  /** Timeout or network error. */
+  | "unreachable"
+  | "redirect_refused"
+  /** Not what the contract says, or already expired. */
+  | "bad_answer"
+  /** Of an earlier turn than one that was seen before. */
+  | "older_turn"
+  /** The token that FCM has refused, again. */
+  | "same_token";
 
 export interface InternalErrorEvent {
   readonly type: "internal_error";

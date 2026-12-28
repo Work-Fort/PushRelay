@@ -7,19 +7,35 @@ import {
 } from "../../core/index.js";
 import { readAnswer, type Answer } from "./answer.js";
 import type { FcmSigner } from "./signer.js";
+import { tokenMarginMillis } from "./token-source.js";
 
 const tokenOrigin = "https://oauth2.googleapis.com";
 const scope = "https://www.googleapis.com/auth/firebase.messaging";
 const assertionSeconds = 60 * 60;
-/** A token this close to its end isn't used any more. */
-const marginMillis = 5 * 60 * 1000;
 
 export type AccessTokenResult =
-  | { readonly kind: "token"; readonly accessToken: string }
-  | { readonly kind: "failed"; readonly answer: Answer };
+  | {
+      readonly kind: "token";
+      readonly accessToken: string;
+      /** It was asked for because FCM had refused the one before. */
+      readonly replacesRefused?: boolean;
+    }
+  /** With what Google answered. */
+  | { readonly kind: "failed"; readonly answer: Answer }
+  | { readonly kind: "unavailable"; readonly retryAfterSeconds?: number };
+
+/** Where FcmSender gets its access tokens. */
+export interface FcmAccessTokens {
+  /** The Firebase project that is sent to. */
+  readonly projectId: string;
+  /** Each request that it makes ends after `timeoutMillis`. */
+  get(timeoutMillis: number): Promise<AccessTokenResult>;
+  /** Forgets a token that was refused, unless there is a newer one. */
+  forget(accessToken: string): void;
+}
 
 /** Gets OAuth 2.0 access tokens for FCM with a signed JWT (RFC 7523). */
-export class AccessTokens {
+export class AccessTokens implements FcmAccessTokens {
   readonly #fetch: ReturnType<typeof createFixedOriginFetch>;
   /**
    * Only finished results. Concurrent calls may each get a token: in Workers a
@@ -34,6 +50,10 @@ export class AccessTokens {
     fetch: Fetch,
   ) {
     this.#fetch = createFixedOriginFetch(tokenOrigin, fetch);
+  }
+
+  get projectId(): string {
+    return this.signer.projectId;
   }
 
   async get(timeoutMillis: number): Promise<AccessTokenResult> {
@@ -59,11 +79,13 @@ export class AccessTokens {
     if (typeof accessToken !== "string" || typeof expiresIn !== "number") {
       return { kind: "failed", answer: null };
     }
-    this.#cached = { accessToken, until: now + expiresIn * 1000 - marginMillis };
+    this.#cached = {
+      accessToken,
+      until: now + expiresIn * 1000 - tokenMarginMillis,
+    };
     return { kind: "token", accessToken };
   }
 
-  /** Forgets a token that was refused, unless there is a newer one. */
   forget(accessToken: string): void {
     if (this.#cached?.accessToken === accessToken) this.#cached = null;
   }

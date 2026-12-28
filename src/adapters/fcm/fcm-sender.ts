@@ -1,5 +1,4 @@
 import {
-  ConfigurationError,
   createFixedOriginFetch,
   pendingTtlMillis,
   type ClockPort,
@@ -8,30 +7,36 @@ import {
   type PushMessage,
   type PushResult,
 } from "../../core/index.js";
-import { AccessTokens } from "./access-token.js";
+import { AccessTokens, type FcmAccessTokens } from "./access-token.js";
 import { readAnswer, type Answer } from "./answer.js";
+import { checkProjectId } from "./config.js";
 import type { FcmSigner } from "./signer.js";
+import { requestTimeoutMillis } from "./token-source.js";
 
 const fcmOrigin = "https://fcm.googleapis.com";
 const fcmErrorType = "type.googleapis.com/google.firebase.fcm.v1.FcmError";
 /**
- * `send` makes 4 requests and asks the signer twice at most, which has to fit in
- * the lease of a wake.
+ * No step of `send` begins later than that. With the timeouts of the last one it
+ * still fits in the lease of a wake.
  */
-const timeoutMillis = 9 * 1000;
+const sendMillis = 30 * 1000;
 /** How long FCM keeps a wake for a device that is offline. */
 const wakeTtlSeconds = 24 * 60 * 60;
 /** FCM asks for at least a minute when a quota is exceeded. */
 const quotaRetrySeconds = 60;
 
-export interface FcmConfig {
-  /** Signs for a service account that may send with FCM. */
-  readonly signer: FcmSigner;
+export type FcmConfig = (
+  | {
+      /** Signs for a service account that may send with FCM. */
+      readonly signer: FcmSigner;
+    }
+  | { readonly accessTokens: FcmAccessTokens }
+) & {
   /** The only Android app that gets pushes. */
   readonly androidPackage: string;
   readonly clock: ClockPort;
   readonly fetch: Fetch;
-}
+};
 
 /**
  * Sends with the FCM HTTP v1 API, to one app of one Firebase project. Keep the
@@ -39,38 +44,45 @@ export interface FcmConfig {
  */
 export class FcmSender implements FcmProviderPort {
   readonly provider = "fcm";
-  readonly #accessTokens: AccessTokens;
+  readonly #accessTokens: FcmAccessTokens;
   readonly #fetch: ReturnType<typeof createFixedOriginFetch>;
 
-  /** Throws a ConfigurationError if the signer's project ID is malformed. */
+  /** Throws a ConfigurationError if the project ID is malformed. */
   constructor(private readonly config: FcmConfig) {
-    // It becomes part of a path.
-    if (!/^[a-z][a-z0-9-]*$/.test(config.signer.projectId)) {
-      throw new ConfigurationError("FCM signer has a malformed project ID");
-    }
-    this.#accessTokens = new AccessTokens(
-      config.signer,
-      config.clock,
-      config.fetch,
-    );
+    this.#accessTokens =
+      "signer" in config
+        ? new AccessTokens(config.signer, config.clock, config.fetch)
+        : config.accessTokens;
+    checkProjectId(this.#accessTokens.projectId);
     this.#fetch = createFixedOriginFetch(fcmOrigin, config.fetch);
   }
 
   async send(message: PushMessage): Promise<PushResult> {
-    const first = await this.#attempt(message);
+    const deadline = this.config.clock.now() + sendMillis;
+    const first = await this.#attempt(message, deadline);
     // The access token can be revoked before its end, so try with a new one.
-    const last = first === "unauthorized" ? await this.#attempt(message) : first;
-    return last === "unauthorized" ? { kind: "misconfigured" } : last;
+    const last =
+      first === "unauthorized" ? await this.#attempt(message, deadline) : first;
+    return typeof last === "string" ? { kind: "misconfigured" } : last;
   }
 
-  async #attempt(message: PushMessage): Promise<PushResult | "unauthorized"> {
-    const token = await this.#accessTokens.get(timeoutMillis);
+  async #attempt(
+    message: PushMessage,
+    deadline: number,
+  ): Promise<PushResult | "unauthorized" | "still_unauthorized"> {
+    const timeout = () =>
+      Math.min(requestTimeoutMillis, deadline - this.config.clock.now());
+    if (timeout() <= 0) return { kind: "unavailable" };
+    const token = await this.#accessTokens.get(timeout());
+    if (token.kind === "unavailable") return token;
     if (token.kind === "failed") {
       return this.#temporary(token.answer) ?? { kind: "misconfigured" };
     }
-    const { accessToken } = token;
+    const { accessToken, replacesRefused } = token;
+    const timeoutMillis = timeout();
+    if (timeoutMillis <= 0) return { kind: "unavailable" };
     const answer = await readAnswer(() =>
-      this.#fetch(`/v1/projects/${this.config.signer.projectId}/messages:send`, {
+      this.#fetch(`/v1/projects/${this.#accessTokens.projectId}/messages:send`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${accessToken}`,
@@ -83,7 +95,8 @@ export class FcmSender implements FcmProviderPort {
     if (answer?.status === 200) return { kind: "accepted" };
     if (answer?.status === 401) {
       this.#accessTokens.forget(accessToken);
-      return "unauthorized";
+      // One new token for each send is enough.
+      return replacesRefused ? "still_unauthorized" : "unauthorized";
     }
     return this.#temporary(answer) ?? permanent(answer);
   }

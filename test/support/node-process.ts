@@ -8,6 +8,11 @@ import {
   createServiceAccount,
   FakeGoogle,
 } from "./fake-google.js";
+import {
+  brokerOrigin,
+  brokerSettings,
+  type FakeTokenBroker,
+} from "./fake-token-broker.js";
 
 const pathOf = (path: string) =>
   fileURLToPath(new URL(`../../${path}`, import.meta.url));
@@ -62,17 +67,24 @@ export async function eventOf(
   throw new Error(`no such event: ${main.stdout()}${main.stderr()}`);
 }
 
-/** The fake Google as a server, for processes with fake-google-preload.mjs. */
-export async function startFakeGoogle() {
+/**
+ * The fake Google as a server, for processes with fake-google-preload.mjs. With
+ * a token broker, that is what the settings in `env` use.
+ */
+export async function startFakeGoogle(broker?: FakeTokenBroker) {
   const { publicKey, serviceAccount } = await createServiceAccount();
   const google = new FakeGoogle(publicKey);
+  if (broker) google.accepts = (token) => broker.accepts(token);
   /** Waits here before it answers a push. */
   const gate = { open: Promise.resolve() };
   const server = createServer(async (incoming, outgoing) => {
     const chunks: Buffer[] = [];
     for await (const chunk of incoming) chunks.push(chunk);
-    const answer = await google.fetch(
-      new Request(String(incoming.headers["x-url"]), {
+    const url = String(incoming.headers["x-url"]);
+    const target =
+      broker && new URL(url).origin === brokerOrigin ? broker : google;
+    const answer = await target.fetch(
+      new Request(url, {
         method: "POST",
         headers: {
           Authorization: incoming.headers.authorization ?? "",
@@ -81,7 +93,7 @@ export async function startFakeGoogle() {
         body: Buffer.concat(chunks).toString(),
       }),
     );
-    await gate.open;
+    if (target === google) await gate.open;
     outgoing.statusCode = answer.status;
     outgoing.end(await answer.text());
   });
@@ -93,8 +105,12 @@ export async function startFakeGoogle() {
     gate,
     env: {
       FAKE_GOOGLE_URL: `http://127.0.0.1:${port}/`,
-      FCM_SERVICE_ACCOUNT: serviceAccount,
-      FCM_ANDROID_PACKAGE: androidPackage,
+      ...(broker
+        ? brokerSettings("w1")
+        : {
+            FCM_SERVICE_ACCOUNT: serviceAccount,
+            FCM_ANDROID_PACKAGE: androidPackage,
+          }),
     },
     close: () => {
       server.closeAllConnections();

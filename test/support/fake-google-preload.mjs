@@ -18,6 +18,7 @@ async function fetchFromTest(input, init) {
     },
     body: await request.text(),
     signal: request.signal,
+    redirect: "manual",
   });
 }
 
