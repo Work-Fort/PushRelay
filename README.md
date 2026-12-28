@@ -7,7 +7,7 @@ Zero-knowledge, wake-only FCM and APNs push notification relay for WorkFort Clou
 PushRelay forwards opaque, zero-knowledge wake notifications to mobile devices (FCM for Android, APNs for iOS) without inspecting notification content or depending on any external control plane.
 
 - **Authentication:** RFC 9449 DPoP (`Authorization: DPoP <wake_token>` + `DPoP` proof header) bound to each Fort instance's Ed25519 sender key.
-- **Portability:** TypeScript Cloudflare Worker frontend over a portable core built on standard Web Fetch/Crypto APIs and strongly consistent storage ports.
+- **Portability:** TypeScript Cloudflare Worker and Node.js container over a portable core built on standard Web Fetch/Crypto APIs and strongly consistent storage ports.
 - **Self-hosted & Cloud compatible:** Open-source so self-hosted operators can audit the exact relay implementation or host their own instance.
 
 ## Status
@@ -23,9 +23,11 @@ The FCM sender is tested against a fake of Google's API, not yet with a real Fir
 | `src/core/` | The relay itself: domain, ports and HTTP handler (`createRelayHandler`). Only Web Fetch and Web Crypto. |
 | `src/adapters/memory/` | In-memory ports for tests |
 | `src/adapters/webcrypto/` | AES-GCM encryption of stored provider tokens, with a keyring |
-| `src/adapters/fcm/` | FCM HTTP v1 sender, with its OAuth 2.0 access tokens |
+| `src/adapters/fcm/` | FCM HTTP v1 sender, with its OAuth 2.0 access tokens. `FcmSigner` is where another custody of the key plugs in. |
 | `src/adapters/cloudflare/` | Worker entrypoint, with storage, rate limits and the key rotation's cursor in SQLite-backed Durable Objects |
 | `src/adapters/postgres/` | The same storage, rate limits and cursor in PostgreSQL, for Node.js. Not in the Worker. |
+| `src/adapters/node/` | HTTP server and snapshot commands for Node.js, the entrypoint of the `Dockerfile` |
+| `test/postgres/container-rehearsal.test.ts` | A whole switchover from the Worker to the Node.js server |
 | `test/support/store-contract.ts` | What every storage adapter has to do, run against all three |
 | `test/support/key-rotation-contract.ts` | What rewrapping stored tokens has to do, run against all three |
 | `test/support/snapshot-contract.ts` | What exporting and importing a shard has to do, run against Durable Objects and PostgreSQL |
@@ -42,19 +44,11 @@ Changing the token format, the shard count or the object names orphans everythin
 
 ### PostgreSQL
 
-`src/adapters/postgres/` implements the same ports with PostgreSQL, tested with versions 17 and 18. There is no server entrypoint for it yet. One that uses it does this:
-
-```ts
-const pool = createPool({ connectionString });
-await migrate(pool); // at every start; applies only what is missing
-const store = new PostgresStore(pool); // StorePort, KeyRotationStorePort and SnapshotPort
-const rateLimiter = new PostgresRateLimiter(pool);
-```
+`src/adapters/postgres/` implements the same ports with PostgreSQL, tested with versions 17 and 18. The server in `src/adapters/node/` uses it, and the `Dockerfile` packages that: see [Running PushRelay as a container](docs/container-deployment.md).
 
 - All shards are in the same tables, with the shard first in every key. A write locks its shard until it has committed, so any number of processes may share the database.
 - Connect to the primary, not to a replica: a replica lags behind, and would accept what was already revoked or used. A failover to a replica that isn't synchronous can lose the latest revocations and used proofs.
-- Call `store.sweep(Date.now())` and `rateLimiter.sweep()` about every hour. They delete what has expired, only for space.
-- Call `advanceKeyRotation` regularly, like the Worker's cron trigger does.
+- The server deletes what has expired every hour, only for space, and calls `advanceKeyRotation` regularly, like the Worker's cron trigger does.
 - Rate limits use the database's clock. Expiry uses that of the process, so keep the clocks in sync.
 
 ### Moving to another store
@@ -65,17 +59,10 @@ An import takes a whole shard or nothing, and only into an empty shard, because 
 
 Neither is reachable over HTTP. On Cloudflare they are RPC methods of `RelayStoreObject`, for code with a binding to it, such as a separate Worker of the operator without a public route. A call can carry at most 32 MiB, so a larger shard can't be moved this way.
 
-**Planned, with Cloudflare reachable.** Clients notice only the pause:
+[Running PushRelay as a container](docs/container-deployment.md) has the commands and runbooks:
 
-1. Give the new relay the same `RELAY_ORIGIN` and `PROVIDER_TOKEN_KEYS`, and an empty database. Wake tokens and DPoP proofs are bound to the origin.
-2. Stop all requests to the old relay and its cron trigger, and wait a minute for wakes in progress. Whatever the old relay still accepts after a shard's export is lost, including revocations.
-3. Export all 256 shards, `00` to `ff`, and import each into the same shard of the new store.
-4. Compare: the new store's export of each shard has to equal the snapshot.
-5. Point the origin at the new relay. Don't let the old one serve again. The way back is the same procedure, into empty Durable Objects.
-
-Rate limits aren't moved, and begin anew.
-
-**Unplanned, with Cloudflare unreachable.** Without an export there is nothing to move, since the relay's secrets are stored only as hashes. A new relay starts empty and refuses the old credentials and wake tokens with `401`. Each device has to enroll again and register each of its Forts again, and wakes don't arrive until then. Don't import an old snapshot instead: devices and grants that were revoked after it would work again, because the new store can't know of that.
+- **Planned, with Cloudflare reachable:** pause, export, import, and point the origin at the new relay. Clients notice only the pause. Rate limits aren't moved, and begin anew.
+- **Unplanned, with Cloudflare unreachable:** there is nothing to move, since the relay's secrets are stored only as hashes. Each device has to enroll again. Never import an old snapshot instead: it would bring back what was revoked after it.
 
 ## Rate limits
 
@@ -91,13 +78,18 @@ mise run typecheck
 mise run check-boundary
 mise run test
 mise run build           # bundle the Worker, without deploying
+docker build .           # the container image; CI also starts it
 ```
 
 The PostgreSQL tests need a real server. They use that of `POSTGRES_URL`, in schemas of their own that they delete again, for example `POSTGRES_URL=postgres://user:password@localhost:5432/postgres mise run test`. Without it they start a temporary server if `initdb` and `postgres` are in the `PATH`. Otherwise only these tests are skipped, with a message; in CI that is an error.
 
+Some of them start the compiled server in `dist-node/`. `npm test` compiles it first; before running `vitest` directly, use `npm run build:node`.
+
 `npm run dev` serves the Worker on `http://localhost:8787`.
 
 ## Configuration
+
+Of the Worker. The container has [some more](docs/container-deployment.md#configuration).
 
 | Name | Kind | Value |
 |---|---|---|
@@ -118,7 +110,7 @@ Without both FCM settings, Android devices can't enroll or be woken.
 
 A key ID has 1 to 32 characters of `A-Z a-z 0-9 _ -`. It is stored with each token and appears in logs, so don't put anything secret in it. Never use an ID again for another key.
 
-Every 15 minutes the Worker's cron trigger encrypts a bounded number of stored tokens again with the active key, in all 256 shards, and logs a `key_rotation` event with counts and key IDs only. There is no HTTP endpoint for it. `wrangler tail` shows the events.
+Every 15 minutes the Worker's cron trigger, or the container by itself, encrypts a bounded number of stored tokens again with the active key, in all 256 shards, and logs a `key_rotation` event with counts and key IDs only. There is no HTTP endpoint for it. `wrangler tail` or the container's log shows the events.
 
 To replace `k1` with `k2`:
 

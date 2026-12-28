@@ -1,0 +1,12 @@
+{
+  // What runs on Node.js instead of in the Worker: the server and its storage.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": ["node"],
+    // For `npm run build:node`.
+    "rootDir": "src",
+    "outDir": "dist-node"
+  },
+  "include": ["src/adapters/node", "src/adapters/postgres"]
+}

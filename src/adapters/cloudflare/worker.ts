@@ -1,11 +1,12 @@
 import {
   advanceKeyRotation,
   createRelayHandler,
-  type EventPort,
   type FcmProviderPort,
   type SecretBoxPort,
 } from "../../core/index.js";
 import { FcmSender } from "../fcm/fcm-sender.js";
+import { createServiceAccountSigner } from "../fcm/signer.js";
+import { consoleEvents } from "../console-events.js";
 import { systemClock } from "../system-clock.js";
 import {
   unconfiguredApns,
@@ -53,7 +54,7 @@ const fcm = (env: Env): FcmProviderPort => ({
       return unconfiguredFcm.send(message);
     }
     fcmSender ??= new FcmSender({
-      serviceAccount: FCM_SERVICE_ACCOUNT,
+      signer: createServiceAccountSigner(FCM_SERVICE_ACCOUNT),
       androidPackage: FCM_ANDROID_PACKAGE,
       clock: systemClock,
       fetch: (request) => fetch(request),
@@ -61,14 +62,6 @@ const fcm = (env: Env): FcmProviderPort => ({
     return fcmSender.send(message);
   },
 });
-
-const consoleEvents: EventPort = {
-  report: (event) => {
-    const text = JSON.stringify(event);
-    if (event.type === "internal_error") console.error(text);
-    else console.log(text);
-  },
-};
 
 const secretBox = async (env: Env): Promise<SecretBoxPort> =>
   env.PROVIDER_TOKEN_KEYS

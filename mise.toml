@@ -21,7 +21,7 @@ depends = ["install"]
 run = "npm run test"
 
 [tasks.typecheck]
-description = "Check the types of the core, the Worker and the tests"
+description = "Check the types of the core, the Worker, the Node.js server and the tests"
 depends = ["install"]
 run = "npm run typecheck"
 
