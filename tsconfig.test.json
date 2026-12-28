@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": ["node", "@cloudflare/workers-types"],
+    "allowJs": true,
+    "checkJs": true
+  },
+  "include": ["test", "scripts", "vitest.config.ts"]
+}

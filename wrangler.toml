@@ -1,0 +1,27 @@
+"$schema" = "node_modules/wrangler/config-schema.json"
+
+name = "push-relay"
+main = "src/adapters/cloudflare/worker.ts"
+compatibility_date = "2026-12-01"
+send_metrics = false
+
+# Requests carry credentials in their headers, so nothing about them is stored.
+[observability]
+enabled = false
+
+# The public origin that clients use, exactly. DPoP proofs are checked against
+# it. Set your own when you deploy:
+#   wrangler deploy --var RELAY_ORIGIN:https://relay.example.com
+[vars]
+RELAY_ORIGIN = "http://localhost:8787"
+
+# Secrets are never set here. Use `wrangler secret put <name>`:
+#   PROVIDER_TOKEN_KEY  32 random bytes, base64url without padding
+
+[[durable_objects.bindings]]
+name = "RELAY_STORE"
+class_name = "RelayStoreObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayStoreObject"]
