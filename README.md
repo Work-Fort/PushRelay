@@ -12,7 +12,9 @@ PushRelay forwards opaque, zero-knowledge wake notifications to mobile devices (
 
 ## Status
 
-The API is defined by [`workfort/pushrelay/v1/relay.proto`](https://github.com/Work-Fort/Proto/blob/master/proto/workfort/pushrelay/v1/relay.proto). All of it is implemented, but the FCM and APNs senders aren't yet: a deployed relay can't push until they are.
+The API is defined by [`workfort/pushrelay/v1/relay.proto`](https://github.com/Work-Fort/Proto/blob/master/proto/workfort/pushrelay/v1/relay.proto). All of it is implemented for FCM. The APNs sender isn't implemented yet, so iOS devices can't enroll.
+
+The FCM sender is tested against a fake of Google's API, not yet with a real Firebase project and phone.
 
 ## Layout
 
@@ -21,6 +23,7 @@ The API is defined by [`workfort/pushrelay/v1/relay.proto`](https://github.com/W
 | `src/core/` | The relay itself: domain, ports and HTTP handler (`createRelayHandler`). Only Web Fetch and Web Crypto. |
 | `src/adapters/memory/` | In-memory ports for tests |
 | `src/adapters/webcrypto/` | AES-GCM encryption of stored provider tokens |
+| `src/adapters/fcm/` | FCM HTTP v1 sender, with its OAuth 2.0 access tokens |
 | `src/adapters/cloudflare/` | Worker entrypoint, with storage and rate limits in SQLite-backed Durable Objects |
 | `test/support/store-contract.ts` | What every storage adapter has to do, run against both |
 | `test/support/relay-contract.ts` | What the whole relay has to do, run on Node.js and in workerd |
@@ -58,6 +61,18 @@ mise run build           # bundle the Worker, without deploying
 |---|---|---|
 | `RELAY_ORIGIN` | variable | The exact public origin, such as `https://relay.example.com`. API requests for another origin get a `421`. |
 | `PROVIDER_TOKEN_KEY` | secret | 32 random bytes, base64url without padding. Encrypts provider tokens at rest. |
+| `FCM_SERVICE_ACCOUNT` | secret | The JSON key file of a Google service account that may send with FCM. Its project is the only one used. |
+| `FCM_ANDROID_PACKAGE` | variable | The only Android app that gets pushes, such as `com.example.app`. |
+
+Without both FCM settings, Android devices can't enroll or be woken.
+
+## FCM results
+
+| FCM's answer | Wake |
+|---|---|
+| `404` with the FCM error `UNREGISTERED` | `410`, and the token's generation is dead until the device rotates its token |
+| `429`, `5xx`, timeout | `503`, with `Retry-After` if known |
+| Everything else, such as refused credentials or a `404` without that error | `500`; nothing is invalidated |
 
 ## License
 

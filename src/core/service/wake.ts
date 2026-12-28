@@ -119,6 +119,8 @@ export async function wake(
       return "accepted";
     case "unavailable":
       throw RelayError.providerUnavailable(result.retryAfterSeconds);
+    // The token took a challenge before, so it is the relay that has changed.
+    case "rejected":
     case "misconfigured":
       throw new ConfigurationError(`${destination.provider} refused the relay`);
     case "unregistered": {

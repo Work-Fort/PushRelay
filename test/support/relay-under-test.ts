@@ -1,9 +1,9 @@
 import {
   FakeApnsProvider,
-  FakeFcmProvider,
   MemoryRateLimiter,
   MemoryStore,
 } from "../../src/adapters/memory/index.js";
+import { FcmSender } from "../../src/adapters/fcm/fcm-sender.js";
 import { AesGcmSecretBox } from "../../src/adapters/webcrypto/aes-gcm-secret-box.js";
 import {
   authorizeWake,
@@ -14,6 +14,12 @@ import {
   type StorePort,
 } from "../../src/core/index.js";
 import { errorResponse } from "../../src/core/http/responses.js";
+import {
+  androidPackage,
+  createServiceAccount,
+  FakeGoogle,
+  fcmAnswer,
+} from "./fake-google.js";
 import type { Answer, Call, TestRelay } from "./test-relay.js";
 
 // Synthetic: 32 equal bytes.
@@ -25,17 +31,18 @@ export interface Settings extends Pick<Call, "push" | "quotas" | "address"> {
   readonly authorize?: { readonly shard: Shard; readonly url: string };
 }
 
-/** Runs on Node.js and in workerd, so it uses only what both have. */
+/**
+ * The relay with its real FCM sender, whose requests go to a fake Google. Runs
+ * on Node.js and in workerd, so it uses only
+ * what both have.
+ */
 export async function handleTestRequest(
   request: Request,
   origin: string,
   settings: Settings,
   ports: { readonly store: StorePort; readonly rateLimiter: RateLimiterPort },
 ) {
-  const fcm = new FakeFcmProvider();
-  const apns = new FakeApnsProvider();
-  if (settings.push) fcm.nextResult = apns.nextResult = settings.push;
-  const { now, authorize } = settings;
+  const { now, authorize, push } = settings;
   if (authorize) {
     const [scheme, token] =
       request.headers.get("Authorization")?.split(" ") ?? [];
@@ -57,6 +64,19 @@ export async function handleTestRequest(
     );
     return { response, sent: [] };
   }
+  const { publicKey, serviceAccount } = await createServiceAccount();
+  const google = new FakeGoogle(publicKey);
+  const fcm = new FcmSender({
+    serviceAccount,
+    androidPackage,
+    clock: { now: () => now },
+    fetch: google.fetch,
+  });
+  const apns = new FakeApnsProvider();
+  if (push) {
+    google.sendAnswers.push(() => fcmAnswer(push));
+    apns.nextResult = push;
+  }
   const handle = createRelayHandler({
     origin,
     ...ports,
@@ -69,7 +89,7 @@ export async function handleTestRequest(
     ...(settings.quotas ? { quotas: settings.quotas } : {}),
   });
   const response = await handle(request);
-  return { response, sent: [...fcm.sent, ...apns.sent] };
+  return { response, sent: [...google.sent, ...apns.sent] };
 }
 
 export type Transport = (

@@ -3,5 +3,5 @@
   // or a Cloudflare global here is a type error.
   "extends": "./tsconfig.base.json",
   "compilerOptions": { "lib": ["ES2023", "WebWorker"], "types": [] },
-  "include": ["src/core", "src/adapters/memory", "src/adapters/webcrypto", "src/adapters/*.ts"]
+  "include": ["src/core", "src/adapters/memory", "src/adapters/webcrypto", "src/adapters/fcm", "src/adapters/*.ts"]
 }

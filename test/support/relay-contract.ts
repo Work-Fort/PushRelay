@@ -540,6 +540,95 @@ export function describeRelayContract(name: string, open: OpenRelay): void {
       });
     });
 
+    describe("one phone with two Forts", () => {
+      const open = async () => {
+        const token = `token-${randomUUID()}`;
+        const device = await client.enroll(token);
+        const first = await client.register(device.credential, fort, 60);
+        const second = await client.register(device.credential, otherFort);
+        const revokeFirst = () =>
+          client.manage(device.credential, "/v1/registrations/revoke", {
+            registration_id: first.registrationId,
+          });
+        const wakeFirst = (more = {}) => client.wake(first.wakeToken, more);
+        const wakeSecond = (more = {}) =>
+          client.wake(second.wakeToken, { key: otherFort, ...more });
+        const expectSecondWorks = async (providerToken = token) => {
+          const { status, sent } = await wakeSecond();
+          const payload = { v: 1, route: second.registrationId };
+          expect(status).toBe(202);
+          expect(sent).toEqual([{ providerToken, payload, urgency: "normal" }]);
+        };
+        return {
+          ...{ token, device, first, second },
+          ...{ revokeFirst, wakeFirst, wakeSecond, expectSecondWorks },
+        };
+      };
+
+      it("gets no wake of the one that is revoked", async () => {
+        const phone = await open();
+        const { status, sent } = await phone.wakeFirst();
+        expect(status).toBe(202);
+        expect(sent).toEqual([
+          {
+            providerToken: phone.token,
+            payload: { v: 1, route: phone.first.registrationId },
+            urgency: "normal",
+          },
+        ]);
+        await phone.expectSecondWorks();
+
+        expect((await phone.revokeFirst()).status).toBe(204);
+        expectDpopError(await phone.wakeFirst(), "invalid_token");
+        // Nor can the revoked Fort use the other one's grant.
+        const stolen = await client.wake(phone.second.wakeToken, { key: fort });
+        expectDpopError(stolen, "invalid_token");
+        await phone.expectSecondWorks();
+      });
+
+      it("isn't gone for a late answer about an old token", async () => {
+        const phone = await open();
+        const { credential, deviceId } = phone.device;
+        const rotation = await client.beginRotation(credential, "token-new");
+        await client.manage(credential, "/v1/token-rotations/complete", rotation);
+        const store = relay.store.forShard(shardOfToken(credential)!);
+        expect(await store.markProviderGone(deviceId, 1)).toBe(false);
+        expect((await phone.wakeFirst()).sent[0]?.providerToken).toBe("token-new");
+        await phone.expectSecondWorks("token-new");
+      });
+
+      it("is gone for the grants it has, and not for the revoked one", async () => {
+        const phone = await open();
+        await phone.revokeFirst();
+        const push = { kind: "unregistered" } as const;
+        const gone = await phone.wakeSecond({ push });
+        expect([gone.status, gone.body.code]).toEqual([410, "device_gone"]);
+        expectDpopError(await phone.wakeFirst(), "invalid_token");
+      });
+
+      it.each([
+        [{ kind: "unavailable" }, 503],
+        [{ kind: "misconfigured" }, 500],
+        [{ kind: "rejected" }, 500],
+      ] as const)("isn't gone when FCM's answer is %j", async (push, status) => {
+        const phone = await open();
+        expect((await phone.wakeSecond({ push })).status).toBe(status);
+        await phone.expectSecondWorks();
+      });
+
+      it("can log out of one while offline", async () => {
+        const phone = await open();
+        // The phone can't say so, but the grant ends by itself.
+        client.now += 60_000;
+        expectDpopError(await phone.wakeFirst(), "invalid_token");
+        await phone.expectSecondWorks();
+        // Back online, it repeats the call until it gets an answer.
+        expect((await phone.revokeFirst()).status).toBe(204);
+        expect((await phone.revokeFirst()).status).toBe(204);
+        await phone.expectSecondWorks();
+      });
+    });
+
     describe("quotas", () => {
       it("count the first challenge to a token too", async () => {
         const quotas = { "challenge-target": { limit: 1, windowSeconds: 60 } };

@@ -17,6 +17,8 @@ RELAY_ORIGIN = "http://localhost:8787"
 
 # Secrets are never set here. Use `wrangler secret put <name>`:
 #   PROVIDER_TOKEN_KEY  32 random bytes, base64url without padding
+#   FCM_SERVICE_ACCOUNT the JSON key file of a service account that may send with
+#                       FCM. Also needs the variable FCM_ANDROID_PACKAGE.
 
 [[durable_objects.bindings]]
 name = "RELAY_STORE"

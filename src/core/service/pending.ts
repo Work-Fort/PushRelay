@@ -107,6 +107,7 @@ export async function beginProof(
     case "accepted":
     // Not said, because whoever asks hasn't shown yet that the token is theirs.
     case "unregistered":
+    case "rejected":
       return { pendingHandle, expiresAt };
     case "unavailable":
       throw RelayError.providerUnavailable(result.retryAfterSeconds);
