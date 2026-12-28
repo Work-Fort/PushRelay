@@ -32,7 +32,11 @@ Environment variables. A missing or malformed one ends the start with a message 
 | `POSTGRES_URL` | yes | Required. Over a network, use TLS with a verified certificate: `?sslmode=verify-full`. |
 | `PROVIDER_TOKEN_KEYS` | yes | Required. The keyring of [Encryption keys](../README.md#encryption-keys). |
 | `FCM_SERVICE_ACCOUNT` | yes | The JSON key file of a service account. See [FCM credentials](#fcm-credentials). |
-| `FCM_ANDROID_PACKAGE` | | The only Android app that gets pushes. Needed with `FCM_SERVICE_ACCOUNT`. |
+| `FCM_ANDROID_PACKAGE` | | The only Android app that gets pushes. Needed with `FCM_SERVICE_ACCOUNT` or a token broker. |
+| `FCM_TOKEN_BROKER_ORIGIN` | | Instead of `FCM_SERVICE_ACCOUNT`: the origin of a [token broker](../README.md#token-broker). Needs the next three. |
+| `FCM_TOKEN_BROKER_ENVIRONMENT` | | The environment that the broker serves, such as `production`. |
+| `FCM_TOKEN_BROKER_KEYS` | yes | The keys that sign requests to the broker. |
+| `FCM_PROJECT_ID` | | The Firebase project that the broker's tokens are for. |
 | `CLIENT_IP_HEADER` | | The header in which your proxy gives the client's address. |
 | `CLIENT_IP_TRUSTED_HOPS` | | How many of your proxies add to that header. Default 1. |
 | `HOST` | | The address to listen on. Default: all. |
@@ -66,6 +70,15 @@ Key rotation and the removal of expired rows run inside the process. No HTTP end
 Without FCM settings the relay starts, but sends nothing: enrollments and wakes of Android devices get a `500`. The line `{"type":"listening",…}` at the start says `"fcm":"unconfigured"` then.
 
 `FCM_SERVICE_ACCOUNT` puts the private key into the memory of the relay. To keep it elsewhere, such as in a KMS or a signing service, implement `FcmSigner` of `src/adapters/fcm/signer.ts` and use it in `createFcm` of `src/adapters/node/main.ts`. The relay hands it the claims of a token request and gets a signature, never the key. No such signer is included yet.
+
+### With a token broker
+
+With the four settings of a [token broker](../README.md#token-broker), the relay holds no Google key at all. The line `{"type":"listening",…}` says `"fcmMode":"token_broker"` then. A start with a service account as well is refused.
+
+- The broker decides whether this relay may act. Until it says so, every API request gets a `503`. `GET /readyz` doesn't depend on it, so that a broker's outage doesn't take the container out of service.
+- The process keeps the token and the permission in memory only, so each start asks again. They are in no snapshot either.
+- Give each deployment a caller key of its own, so that the broker can tell them apart.
+- Keep the clock in sync. The broker refuses requests that are more than 60 seconds old or 5 seconds in the future.
 
 ## Snapshots
 
@@ -109,12 +122,19 @@ For a move from a Worker to the container while both work. Clients keep their cr
 
 **Way back:** before step 6, start the Worker again and drop the new database. After it, the Worker's data is outdated and would accept what was revoked since. So go back with the same procedure in the other direction: stop the container, run `snapshot export`, and import into *empty* Durable Objects.
 
+### With a token broker
+
+The broker makes sure that two relays never act at once. Between switchover steps 1 and 6, let it give nothing to either side until everything that the old relay got has ended: at most an hour for the token and permission, plus a margin for requests in progress and clock differences. Only then let it activate the container. Wakes are delayed for that long.
+
+Until the end of its permission the old relay may still accept changes, so step 1 is needed all the same. After it, the old relay answers `503`, also to clients whose DNS still points at it and also after a rollback of its code.
+
 ## Recovery when the old relay is unreachable
 
 Without an export there is nothing to move. The relay stores its secrets only as hashes, so nobody can rebuild them.
 
 1. Start the container with an empty database, the same `RELAY_ORIGIN`, and preferably a new keyring.
 2. Point the origin at it, and make sure that the old relay doesn't serve again when it comes back.
+   With a [token broker](../README.md#token-broker), its permission does that: the old relay can't act without it.
 3. Old device credentials and wake tokens get a `401`. Each device has to enroll again, and register each of its Forts again. Until then, no wakes arrive.
 
 **Don't import an old snapshot to avoid that.** Devices and registrations that were revoked after it would work again, because the new database can't know of the revocations. The import can't detect this: it only keeps out devices whose revocation is in the snapshot or in the database.

@@ -101,22 +101,18 @@ export class TokenCoordinator implements TokenSource {
   }
 
   async #ask(): Promise<TokenResult> {
-    const refused = this.#refused;
-    const refreshRejected = this.#force;
-    this.#force = false;
-    const answer = await this.broker.request(
-      { refreshRejected },
-      AbortSignal.timeout(requestTimeoutMillis),
-    );
-    const result = this.#check(answer, refused);
+    let forced = this.#force;
+    let result = await this.#request(forced);
+    if (!forced && result.kind === "unavailable" && result.reason === "same_token") {
+      forced = true;
+      result = await this.#request(forced);
+    }
     const now = this.clock.now();
     if (result.kind === "unavailable") {
       this.events.report({ type: "token_broker_failed", reason: result.reason });
       // Not after "slow down": then another caller made the broker get a new
       // token already, which a usual request returns.
-      this.#force ||=
-        result.reason === "same_token" ||
-        (refreshRejected && result.reason !== "slow_down");
+      this.#force ||= forced && result.reason !== "slow_down";
       const wait = (result.retryAfterSeconds ?? 0) * 1000;
       this.#pause = {
         result,
@@ -134,7 +130,16 @@ export class TokenCoordinator implements TokenSource {
     return result;
   }
 
-  #check(answer: TokenResult, refused: string | null): TokenResult {
+  async #request(refreshRejected: boolean): Promise<TokenResult> {
+    const refused = this.#refused;
+    this.#force = false;
+    // Not AbortSignal.timeout, whose timer would keep a Durable Object awake, and
+    // billed, long after the answer.
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(), requestTimeoutMillis);
+    const answer = await this.broker
+      .request({ refreshRejected }, timeout.signal)
+      .finally(() => clearTimeout(timer));
     if (answer.kind === "unavailable") return answer;
     if (answer.grant.turn < this.#latestTurn) {
       return { kind: "unavailable", reason: "older_turn" };
