@@ -1,0 +1,78 @@
+syntax = "proto3";
+
+// The contract between a push relay and the token service that gets it access
+// tokens for Firebase Cloud Messaging (FCM). The relay never has a key of the
+// sending service account.
+//
+// Transport: `POST /v1/token` over HTTPS at one fixed origin, without a query
+// string. Bodies are ProtoJSON with the field names below, at most 1 KiB for a
+// request and 16 KiB for an answer. Both sides refuse unknown fields. Answers
+// have `Cache-Control: no-store` and are never redirects: `200` with a
+// TokenResponse, or any other status with a TokenError.
+//
+// Authentication: a request has exactly one header
+//
+//   Authorization: PushRelay-HMAC-SHA384 v=1,kid=<kid>,ts=<ts>,nonce=<nonce>,sig=<sig>
+//
+// with <sig> the HMAC-SHA-384 of these nine lines, in UTF-8, joined with "\n" and
+// without one at the end:
+//
+//   pushrelay-token-request-v1   protocol and version
+//   pushrelay-token              service name
+//   <environment>                such as "production"; not sent, because each
+//                                service knows its own
+//   <kid>                        ID of the caller key
+//   POST                         method
+//   /v1/token                    path
+//   <ts>                         Unix time in seconds
+//   <nonce>                      24 random bytes, new for each request
+//   <SHA-384 of the body>
+//
+// Binary values are base64url without padding. The caller key is 48 random bytes
+// and never sent. The service refuses a request that is more than 60 seconds old
+// or 5 seconds in the future, and every nonce that it has seen before. Two caller
+// keys may be valid at once, so that they can be rotated.
+package workfort.pushrelay.token.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Has no account, scope, lifetime, destination, device or message on purpose:
+// the service decides or never learns them.
+message TokenRequest {
+  // FCM refused the last token, so the service shall not answer with it again.
+  bool refresh_rejected = 1;
+}
+
+message TokenResponse {
+  // OAuth 2.0 access token that can only send with FCM.
+  string access_token = 1;
+  // At most one hour from now.
+  google.protobuf.Timestamp expires_at = 2;
+  // Goes up, from 1 on, each time another side becomes the active one. Nothing
+  // from an earlier turn may be used once a later one is known.
+  uint64 turn = 3;
+  // Until then the relay may change its state: enrollments, registrations,
+  // revocations and wakes. Never after expires_at.
+  google.protobuf.Timestamp permission_expires_at = 4;
+}
+
+enum TokenErrorCode {
+  TOKEN_ERROR_CODE_UNSPECIFIED = 0;
+  // Says nothing about the reason.
+  TOKEN_ERROR_CODE_NOT_AUTHENTICATED = 1;
+  // The nonce was used before.
+  TOKEN_ERROR_CODE_ALREADY_USED = 2;
+  // The time of the request is outside the allowed window.
+  TOKEN_ERROR_CODE_TOO_OLD = 3;
+  // The caller isn't the active side.
+  TOKEN_ERROR_CODE_NOT_ACTIVE = 4;
+  // Too many requests, or a second forced refresh within a minute.
+  TOKEN_ERROR_CODE_SLOW_DOWN = 5;
+  TOKEN_ERROR_CODE_UNAVAILABLE = 6;
+}
+
+message TokenError {
+  TokenErrorCode code = 1;
+  // How long to wait, with TOKEN_ERROR_CODE_SLOW_DOWN.
+  optional uint32 retry_after_seconds = 2;
+}

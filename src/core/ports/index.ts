@@ -1,6 +1,7 @@
 export * from "./clock.js";
 export * from "./events.js";
 export * from "./key-rotation.js";
+export * from "./permission.js";
 export * from "./providers.js";
 export * from "./rate-limiter.js";
 export * from "./secret-box.js";

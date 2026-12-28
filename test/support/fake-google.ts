@@ -103,7 +103,12 @@ export class FakeGoogle {
   readonly tokenAnswers: (() => Response)[] = [];
   readonly sendAnswers: (() => Response)[] = [];
 
-  constructor(private readonly publicKey: CryptoKey) {}
+  /** Which access tokens FCM takes. Usually only the last one from here. */
+  accepts = (token: string): boolean =>
+    token === `access-${this.assertions.length}`;
+
+  /** Without a key, no service account can get a token. */
+  constructor(private readonly publicKey: CryptoKey | null) {}
 
   readonly fetch = async (request: Request): Promise<Response> => {
     const { origin, pathname } = new URL(request.url);
@@ -123,7 +128,7 @@ export class FakeGoogle {
 
   async #token(form: URLSearchParams): Promise<Response> {
     const [header, claims, signature] = form.get("assertion")?.split(".") ?? [];
-    const valid = await crypto.subtle.verify(
+    const valid = this.publicKey && await crypto.subtle.verify(
       "RSASSA-PKCS1-v1_5",
       this.publicKey,
       decode(signature),
@@ -150,8 +155,9 @@ export class FakeGoogle {
   }
 
   async #send(request: Request): Promise<Response> {
-    const token = `Bearer access-${this.assertions.length}`;
-    if (request.headers.get("Authorization") !== token) {
+    const [scheme, token = ""] =
+      request.headers.get("Authorization")?.split(" ") ?? [];
+    if (scheme !== "Bearer" || !this.accepts(token)) {
       return Response.json({ error: { code: 401 } }, { status: 401 });
     }
     const body = (await request.json()) as any;

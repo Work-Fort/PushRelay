@@ -1,6 +1,7 @@
 import type { DescMessage, JsonValue, MessageShape } from "@bufbuild/protobuf";
 import { fromWireJson } from "@workfort/proto";
 import { RelayError } from "../domain/errors.js";
+import { readTextWithin } from "./read-text.js";
 
 const maxBodyBytes = 16 * 1024;
 
@@ -31,7 +32,8 @@ export async function readBody<Desc extends DescMessage>(
   request: Request,
   schema: Desc,
 ): Promise<Body<Desc>> {
-  const text = await readText(request);
+  const text = await readTextWithin(request, maxBodyBytes);
+  if (text === null) throw new RelayError("invalid_request");
   try {
     const json = (text === "" ? {} : JSON.parse(text)) as JsonValue;
     if (typeof json !== "object" || json === null || Array.isArray(json)) {
@@ -41,23 +43,5 @@ export async function readBody<Desc extends DescMessage>(
   } catch {
     // Not the cause: its message may quote the body.
     throw new RelayError("invalid_request");
-  }
-}
-
-async function readText(request: Request): Promise<string> {
-  if (!request.body) return "";
-  const reader = request.body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
-  const decoder = new TextDecoder();
-  let text = "";
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return text + decoder.decode();
-    size += value.byteLength;
-    if (size > maxBodyBytes) {
-      await reader.cancel();
-      throw new RelayError("invalid_request");
-    }
-    text += decoder.decode(value, { stream: true });
   }
 }

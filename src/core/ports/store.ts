@@ -8,6 +8,7 @@ import type {
   WakeDestination,
   WakeGrant,
 } from "../domain/models.js";
+import type { Permission } from "./permission.js";
 
 export interface CompletePending {
   readonly handleHash: SecretHash;
@@ -80,8 +81,29 @@ export interface FinishWake {
  * shard (see `shardOfToken`), so the store itself only ever gets hashes.
  */
 export interface StorePort {
-  forShard(shard: Shard): ShardStorePort;
+  /**
+   * With a `permission`, each method of `shardChanges` compares its end with the
+   * store's own clock in the same atomic step that saves the change. Too late, it
+   * changes nothing and throws a PermissionExpiredError.
+   */
+  forShard(shard: Shard, permission?: Permission): ShardStorePort;
 }
+
+/** The methods of ShardStorePort that change something. */
+export const shardChanges = [
+  "createPending",
+  "completeEnrollment",
+  "completeRotation",
+  "createRegistration",
+  "revokeRegistration",
+  "revokeDevice",
+  "claimProof",
+  "beginWake",
+  "finishWake",
+  "markProviderGone",
+] as const satisfies readonly (keyof ShardStorePort)[];
+
+export type ShardChange = (typeof shardChanges)[number];
 
 /**
  * One shard: some devices with everything that belongs to them. No operation

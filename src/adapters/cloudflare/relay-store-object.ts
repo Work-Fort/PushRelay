@@ -3,6 +3,7 @@ import {
   nextCheckpoint,
   parseShardSnapshot,
   sealedTokenPrefix,
+  shardChanges,
   shardSnapshotVersion,
   withoutRevoked,
 } from "../../core/index.js";
@@ -31,6 +32,7 @@ import type {
   SealedToken,
   SecretHash,
   Shard,
+  ShardChange,
   ShardInspection,
   ShardSnapshot,
   WakeGrant,
@@ -152,6 +154,23 @@ export class RelayStoreObject extends DurableObject {
       this.#sql.exec("DELETE FROM wakes WHERE key_expires_at <= ?", now);
       this.#sql.exec("DELETE FROM used_proofs WHERE expires_at <= ?", now);
     });
+  }
+
+  /**
+   * Makes one change, unless `permittedUntil` has come. Nothing awaits between the
+   * check and the change, so the permission can't end in between.
+   */
+  change(
+    name: ShardChange,
+    input: readonly unknown[],
+    permittedUntil: EpochMillis | null,
+  ): { permitted: false } | { permitted: true; result: unknown } {
+    if (!shardChanges.includes(name)) throw new TypeError("not a change");
+    if (permittedUntil !== null && Date.now() >= permittedUntil) {
+      return { permitted: false };
+    }
+    const change = this[name] as (...input: unknown[]) => unknown;
+    return { permitted: true, result: change.apply(this, [...input]) };
   }
 
   createPending(pending: PendingProof): boolean {

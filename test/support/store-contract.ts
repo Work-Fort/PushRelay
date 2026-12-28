@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
+import { PermissionExpiredError } from "../../src/core/index.js";
 import type {
   BeginWake,
   PendingEnrollment,
@@ -239,6 +240,80 @@ export function describeStoreContract(
         expect((await completeRotation(rotation, deviceId)).kind).toBe(
           "completed",
         );
+      });
+    });
+
+    describe("a permission to act", () => {
+      const forShard = (expiresAt: number) =>
+        allShards.forShard("00" as Shard, { expiresAt });
+
+      it("is needed until the moment of every change", async () => {
+        const { deviceId, credentialHash } = await enroll();
+        const registration = await register(deviceId);
+        const enrollment = await beginEnrollment();
+        const rotation = await beginRotation(deviceId);
+        const completion = {
+          handleHash: enrollment.handleHash,
+          challengeHash: enrollment.challengeHash,
+          deviceId: unique("device"),
+          credentialHash: hash("credential"),
+          now,
+        };
+        const wake = wakeOf(registration);
+        const proof = { proofHash: hash("proof"), expiresAt: later, now };
+
+        const late = forShard(Date.now());
+        const lateHandle = hash("handle");
+        for (const change of [
+          () => late.createPending({ ...enrollment, handleHash: lateHandle }),
+          () => late.completeEnrollment(completion),
+          () =>
+            late.completeRotation({
+              handleHash: rotation.handleHash,
+              challengeHash: rotation.challengeHash,
+              deviceId,
+              now,
+            }),
+          () =>
+            late.createRegistration({
+              ...registration,
+              registrationId: unique("registration"),
+              wakeTokenHash: hash("wake-token"),
+            }),
+          () => late.revokeRegistration(deviceId, registration.registrationId),
+          () => late.revokeDevice(deviceId),
+          () => late.claimProof(proof),
+          () => late.beginWake(wake),
+          () => late.finishWake({ ...wake, accepted: true }),
+          () => late.markProviderGone(deviceId, 1),
+        ]) {
+          await expect(change()).rejects.toThrow(PermissionExpiredError);
+        }
+
+        // Nothing of that happened, and with a permission all of it does.
+        const permitted = forShard(Date.now() + 60_000);
+        expect(await permitted.findDevice(credentialHash)).toMatchObject({
+          deviceId,
+          providerGeneration: 1,
+        });
+        expect(
+          await permitted.completeEnrollment({
+            ...completion,
+            handleHash: lateHandle,
+          }),
+        ).toEqual({ kind: "refused" });
+        expect(await permitted.claimProof(proof)).toBe(true);
+        expect((await permitted.beginWake(wake)).kind).toBe("started");
+        await permitted.finishWake({ ...wake, accepted: true });
+        expect((await permitted.beginWake(wake)).kind).toBe("duplicate");
+        expect((await permitted.completeEnrollment(completion)).kind).toBe(
+          "completed",
+        );
+        expect((await completeRotation(rotation, deviceId)).kind).toBe(
+          "completed",
+        );
+        await permitted.revokeDevice(deviceId);
+        expect(await permitted.findDevice(credentialHash)).toBeNull();
       });
     });
 

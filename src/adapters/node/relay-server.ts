@@ -5,7 +5,7 @@ import {
   advanceKeyRotation,
   createRelayHandler,
   type EventPort,
-  type FcmProviderPort,
+  type RelayDeps,
 } from "../../core/index.js";
 import { jsonResponse } from "../../core/http/responses.js";
 import {
@@ -36,10 +36,17 @@ export interface RelayServer {
   stop(): Promise<boolean>;
 }
 
-/** The whole relay on Node.js. `fcm` is whatever may send for this deployment. */
+/**
+ * The whole relay on Node.js. `fcm` is whatever may send for this deployment, and
+ * `permission` what it needs to act, or null.
+ */
 export async function startRelayServer(
   config: Omit<ServerConfig, "fcm">,
-  { fcm, events }: { readonly fcm: FcmProviderPort; readonly events: EventPort },
+  {
+    fcm,
+    permission,
+    events,
+  }: Pick<RelayDeps, "fcm" | "permission"> & { readonly events: EventPort },
 ): Promise<RelayServer> {
   const secretBox = await AesGcmSecretBox.create(config.providerTokenKeys);
   const pool = createPool({ connectionString: config.postgresUrl });
@@ -52,6 +59,7 @@ export async function startRelayServer(
       origin: config.origin,
       store,
       fcm,
+      permission,
       apns: unconfiguredApns,
       clock: systemClock,
       rateLimiter,

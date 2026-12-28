@@ -7,6 +7,7 @@ import {
   type BeginWake,
   type BeginWakeResult,
   type ClaimProof,
+  type ClockPort,
   type CompleteEnrollment,
   type CompleteRotation,
   type CompletionResult,
@@ -16,6 +17,7 @@ import {
   type ImportResult,
   type KeyRotationStorePort,
   type PendingProof,
+  type Permission,
   type Provider,
   type Registration,
   type RotationResult,
@@ -29,6 +31,7 @@ import {
   type StorePort,
   type WakeGrant,
 } from "../../core/index.js";
+import { systemClock } from "../system-clock.js";
 import { PostgresShardRotation } from "./postgres-shard-rotation.js";
 import { PostgresShardAccess } from "./shard-access.js";
 
@@ -42,10 +45,19 @@ const refused: CompletionResult = { kind: "refused" };
 export class PostgresStore
   implements StorePort, KeyRotationStorePort, SnapshotPort
 {
-  constructor(private readonly pool: Pool) {}
+  constructor(
+    private readonly pool: Pool,
+    private readonly clock: ClockPort = systemClock,
+  ) {}
 
-  forShard(shard: Shard): ShardStorePort {
-    return new PostgresShard(new PostgresShardAccess(this.pool, shard));
+  forShard(shard: Shard, permission?: Permission): ShardStorePort {
+    return new PostgresShard(
+      new PostgresShardAccess(
+        this.pool,
+        shard,
+        permission && { permission, clock: this.clock },
+      ),
+    );
   }
 
   rotationOf(shard: Shard): ShardKeyRotationPort {

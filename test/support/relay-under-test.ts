@@ -88,6 +88,7 @@ export async function handleTestRequest(
     ),
     events: { report: () => {} },
     clientAddress: () => settings.address ?? null,
+    permission: null,
     ...(settings.quotas ? { quotas: settings.quotas } : {}),
   });
   const response = await handle(request);

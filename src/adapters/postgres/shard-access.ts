@@ -1,5 +1,10 @@
 import type { Pool, PoolClient } from "pg";
-import type { Shard } from "../../core/index.js";
+import {
+  PermissionExpiredError,
+  type ClockPort,
+  type Permission,
+  type Shard,
+} from "../../core/index.js";
 import { advisoryLockClass, inTransaction } from "./transaction.js";
 
 /**
@@ -14,6 +19,11 @@ export class PostgresShardAccess {
   constructor(
     readonly pool: Pool,
     readonly shard: Shard,
+    /** What `write` needs until just before it commits, if anything. */
+    private readonly permitted?: {
+      readonly permission: Permission;
+      readonly clock: ClockPort;
+    },
   ) {}
 
   /** Never do anything slow in `work`, such as encryption or a request. */
@@ -24,7 +34,16 @@ export class PostgresShardAccess {
         advisoryLockClass,
         Number.parseInt(this.shard, 16),
       ]);
-      return work(client);
+      const result = await work(client);
+      // As late as possible: waiting for the lock and `work` took time. Throwing
+      // rolls everything back.
+      if (
+        this.permitted &&
+        this.permitted.clock.now() >= this.permitted.permission.expiresAt
+      ) {
+        throw new PermissionExpiredError();
+      }
+      return result;
     });
   }
 }

@@ -81,6 +81,15 @@ export class ConfigurationError extends Error {
   override readonly name = "ConfigurationError";
 }
 
+/** The permission to act ended before a change was saved, so it wasn't. */
+export class PermissionExpiredError extends Error {
+  override readonly name = "PermissionExpiredError";
+
+  constructor() {
+    super("permission to act has expired");
+  }
+}
+
 /** A stored token was sealed with a key that the keyring doesn't have. */
 export class UnknownKeyError extends Error {
   override readonly name = "UnknownKeyError";

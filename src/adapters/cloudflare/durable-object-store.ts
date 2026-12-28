@@ -1,3 +1,4 @@
+import { PermissionExpiredError } from "../../core/index.js";
 import type {
   BeginWake,
   BeginWakeResult,
@@ -10,10 +11,12 @@ import type {
   FinishWake,
   ImportResult,
   PendingProof,
+  Permission,
   Registration,
   RotationResult,
   SecretHash,
   Shard,
+  ShardChange,
   ShardSnapshot,
   ShardStorePort,
   SnapshotPort,
@@ -33,8 +36,8 @@ export class DurableObjectStore implements StorePort, SnapshotPort {
     private readonly namespace: DurableObjectNamespace<RelayStoreObject>,
   ) {}
 
-  forShard(shard: Shard): ShardStorePort {
-    return new DurableObjectShard(this.namespace, shard);
+  forShard(shard: Shard, permission?: Permission): ShardStorePort {
+    return new DurableObjectShard(this.namespace, shard, permission);
   }
 
   async exportShardSnapshot(shard: Shard): Promise<ShardSnapshot> {
@@ -56,13 +59,16 @@ export class DurableObjectStore implements StorePort, SnapshotPort {
 class DurableObjectShard implements ShardStorePort {
   readonly #namespace: DurableObjectNamespace<RelayStoreObject>;
   readonly #shard: Shard;
+  readonly #permission: Permission | undefined;
 
   constructor(
     namespace: DurableObjectNamespace<RelayStoreObject>,
     shard: Shard,
+    permission: Permission | undefined,
   ) {
     this.#namespace = namespace;
     this.#shard = shard;
+    this.#permission = permission;
   }
 
   /** A new stub each time: one that has thrown may stay broken. */
@@ -72,18 +78,33 @@ class DurableObjectShard implements ShardStorePort {
     );
   }
 
+  /** The object checks the permission itself, in the turn that saves. */
+  async #change<Name extends ShardChange>(
+    name: Name,
+    ...input: Parameters<ShardStorePort[Name]>
+  ): Promise<Awaited<ReturnType<ShardStorePort[Name]>>> {
+    // The types of RPC can't express a result that depends on the name.
+    const outcome = (await this.#object.change(
+      name,
+      input,
+      this.#permission?.expiresAt ?? null,
+    )) as { permitted: false } | { permitted: true; result: unknown };
+    if (!outcome.permitted) throw new PermissionExpiredError();
+    return outcome.result as Awaited<ReturnType<ShardStorePort[Name]>>;
+  }
+
   async createPending(pending: PendingProof): Promise<boolean> {
-    return this.#object.createPending(pending);
+    return this.#change("createPending", pending);
   }
 
   async completeEnrollment(
     input: CompleteEnrollment,
   ): Promise<CompletionResult> {
-    return this.#object.completeEnrollment(input);
+    return this.#change("completeEnrollment", input);
   }
 
   async completeRotation(input: CompleteRotation): Promise<RotationResult> {
-    return this.#object.completeRotation(input);
+    return this.#change("completeRotation", input);
   }
 
   async findDevice(credentialHash: SecretHash): Promise<Device | null> {
@@ -91,18 +112,18 @@ class DurableObjectShard implements ShardStorePort {
   }
 
   async createRegistration(registration: Registration): Promise<boolean> {
-    return this.#object.createRegistration(registration);
+    return this.#change("createRegistration", registration);
   }
 
   async revokeRegistration(
     deviceId: string,
     registrationId: string,
   ): Promise<void> {
-    await this.#object.revokeRegistration(deviceId, registrationId);
+    await this.#change("revokeRegistration", deviceId, registrationId);
   }
 
   async revokeDevice(deviceId: string): Promise<void> {
-    await this.#object.revokeDevice(deviceId);
+    await this.#change("revokeDevice", deviceId);
   }
 
   async findGrant(
@@ -113,21 +134,21 @@ class DurableObjectShard implements ShardStorePort {
   }
 
   async claimProof(input: ClaimProof): Promise<boolean> {
-    return this.#object.claimProof(input);
+    return this.#change("claimProof", input);
   }
 
   async beginWake(input: BeginWake): Promise<BeginWakeResult> {
-    return this.#object.beginWake(input);
+    return this.#change("beginWake", input);
   }
 
   async finishWake(input: FinishWake): Promise<void> {
-    await this.#object.finishWake(input);
+    await this.#change("finishWake", input);
   }
 
   async markProviderGone(
     deviceId: string,
     providerGeneration: number,
   ): Promise<boolean> {
-    return this.#object.markProviderGone(deviceId, providerGeneration);
+    return this.#change("markProviderGone", deviceId, providerGeneration);
   }
 }
