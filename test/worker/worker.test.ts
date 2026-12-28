@@ -50,6 +50,14 @@ describe("the Worker", () => {
     );
     expect(response.status).toBe(421);
   });
+
+  it("fails a scheduled sweep without a keyring", async () => {
+    const { outcome } = await worker.scheduled({
+      cron: "*/15 * * * *",
+      scheduledTime: new Date(),
+    });
+    expect(outcome).toBe("exception");
+  });
 });
 
 describeStoreContract("Durable Object", openStore);

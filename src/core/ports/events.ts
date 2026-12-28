@@ -3,12 +3,40 @@
  * no field for a message, header, body, credential or provider token, so none
  * can end up in a log.
  */
-export interface RelayEvent {
+export type RelayEvent = InternalErrorEvent | KeyRotationEvent;
+
+export interface InternalErrorEvent {
   readonly type: "internal_error";
-  /** The route's fixed path, not the requested URL. */
+  /** The route's fixed path, not the requested URL, or "scheduled". */
   readonly route: string;
   /** The class of the error, never its message. */
   readonly errorName: string;
+}
+
+/** The result of `verifyKeyRotation`, after a sweep. */
+export interface KeyRotationEvent extends KeyRotationProgress {
+  readonly type: "key_rotation";
+  readonly rowsRewrapped: number;
+}
+
+/** Counts and key IDs only. Every shard is in exactly one of the four groups. */
+export interface KeyRotationProgress {
+  /** The active key, with which everything should be sealed. */
+  readonly targetKeyId: string;
+  /** Whether nothing stored needs any other key than the target. */
+  readonly retirementSafe: boolean;
+  readonly shardsTotal: number;
+  readonly shardsComplete: number;
+  /** Never swept for this target key, or not reachable. */
+  readonly shardsMissing: number;
+  readonly shardsInProgress: number;
+  /** With tokens that can't be opened. */
+  readonly shardsBlocked: number;
+  readonly remainingDevices: number;
+  readonly remainingPending: number;
+  readonly failedRows: number;
+  /** Keys that stored tokens need and the keyring lacks. */
+  readonly unknownKeyIds: readonly string[];
 }
 
 export interface EventPort {

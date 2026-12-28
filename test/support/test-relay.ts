@@ -18,6 +18,8 @@ export interface Call {
   readonly push?: PushResult;
   readonly quotas?: Partial<Quotas>;
   readonly address?: string;
+  /** The relay's PROVIDER_TOKEN_KEYS. */
+  readonly keyring?: string;
 }
 
 export interface Answer {
@@ -141,6 +143,8 @@ export function createProof(
 export class Client {
   readonly address = `test-address-${randomUUID()}`;
   now = startOfTests;
+  /** The relay's PROVIDER_TOKEN_KEYS from now on, if not the default. */
+  keyring: string | undefined;
 
   constructor(readonly relay: TestRelay) {}
 
@@ -150,6 +154,7 @@ export class Client {
       body,
       now: this.now,
       address: this.address,
+      ...(this.keyring ? { keyring: this.keyring } : {}),
       ...more,
     });
   }

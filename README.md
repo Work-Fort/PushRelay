@@ -22,10 +22,11 @@ The FCM sender is tested against a fake of Google's API, not yet with a real Fir
 |---|---|
 | `src/core/` | The relay itself: domain, ports and HTTP handler (`createRelayHandler`). Only Web Fetch and Web Crypto. |
 | `src/adapters/memory/` | In-memory ports for tests |
-| `src/adapters/webcrypto/` | AES-GCM encryption of stored provider tokens |
+| `src/adapters/webcrypto/` | AES-GCM encryption of stored provider tokens, with a keyring |
 | `src/adapters/fcm/` | FCM HTTP v1 sender, with its OAuth 2.0 access tokens |
-| `src/adapters/cloudflare/` | Worker entrypoint, with storage and rate limits in SQLite-backed Durable Objects |
+| `src/adapters/cloudflare/` | Worker entrypoint, with storage, rate limits and the key rotation's cursor in SQLite-backed Durable Objects |
 | `test/support/store-contract.ts` | What every storage adapter has to do, run against both |
+| `test/support/key-rotation-contract.ts` | What rewrapping stored tokens has to do, run against both |
 | `test/support/relay-contract.ts` | What the whole relay has to do, run on Node.js and in workerd |
 | `test/fixtures/proto-v0.124.0/` | Unchanged copies of `contract-tests/` of [Work-Fort/Proto](https://github.com/Work-Fort/Proto) `v0.124.0` |
 
@@ -60,11 +61,34 @@ mise run build           # bundle the Worker, without deploying
 | Name | Kind | Value |
 |---|---|---|
 | `RELAY_ORIGIN` | variable | The exact public origin, such as `https://relay.example.com`. API requests for another origin get a `421`. |
-| `PROVIDER_TOKEN_KEY` | secret | 32 random bytes, base64url without padding. Encrypts provider tokens at rest. |
+| `PROVIDER_TOKEN_KEYS` | secret | The keyring that encrypts provider tokens at rest. See below. |
 | `FCM_SERVICE_ACCOUNT` | secret | The JSON key file of a Google service account that may send with FCM. Its project is the only one used. |
 | `FCM_ANDROID_PACKAGE` | variable | The only Android app that gets pushes, such as `com.example.app`. |
 
 Without both FCM settings, Android devices can't enroll or be woken.
+
+## Encryption keys
+
+`PROVIDER_TOKEN_KEYS` is JSON with one or more keys, of which the active one encrypts and all decrypt:
+
+```json
+{"active":"k1","keys":{"k1":"<32 random bytes, base64url without padding>"}}
+```
+
+A key ID has 1 to 32 characters of `A-Z a-z 0-9 _ -`. It is stored with each token and appears in logs, so don't put anything secret in it. Never use an ID again for another key.
+
+Every 15 minutes the Worker's cron trigger encrypts a bounded number of stored tokens again with the active key, in all 256 shards, and logs a `key_rotation` event with counts and key IDs only. There is no HTTP endpoint for it. `wrangler tail` shows the events.
+
+To replace `k1` with `k2`:
+
+1. Add `k2` to `keys` and leave `k1` active. Deploy that everywhere, so that every running version can decrypt with `k2`.
+2. Set `active` to `k2` and keep `k1`. To go back, make `k1` active again and keep `k2`.
+3. Wait until no version with `k1` active is running any more, and a later `key_rotation` event has `"targetKeyId":"k2"` and `"retirementSafe":true`. Each event counts the rows of every shard anew; with an old version still running, the next one may be `false` again.
+4. Remove `k1`. Keep a copy as long as you may restore a storage snapshot from before step 3. After a restore, put `k1` back first and wait for step 3 again.
+
+`retirementSafe` stays `false` while any shard is unfinished, unreachable or has a token that can't be decrypted. Such tokens are counted in `failedRows` and never changed or deleted. If `unknownKeyIds` names a key, put it back into `keys`.
+
+`retirementSafe` says that nothing needs an old key. It doesn't test the tokens that already name the active key.
 
 ## FCM results
 

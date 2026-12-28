@@ -1,10 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
+import { nextCheckpoint, sealedTokenPrefix } from "../../core/index.js";
 import type {
   BeginWake,
   BeginWakeResult,
   ClaimProof,
   CompleteEnrollment,
   CompleteRotation,
+  CommitRewrap,
   CompletionResult,
   Device,
   EpochMillis,
@@ -12,9 +14,16 @@ import type {
   PendingProof,
   Provider,
   Registration,
+  RewrapBatch,
+  RewrapCandidate,
+  RotationCheckpoint,
   RotationResult,
+  RotationStatus,
+  RowPosition,
+  SealedTable,
   SealedToken,
   SecretHash,
+  ShardInspection,
   WakeGrant,
 } from "../../core/index.js";
 
@@ -27,6 +36,9 @@ const schema = `
     sealed_token TEXT NOT NULL,
     gone INTEGER NOT NULL DEFAULT 0
   ) STRICT;
+  -- Long enough for the version and key ID, so that the devices that a key
+  -- didn't seal are found without reading the others.
+  CREATE INDEX IF NOT EXISTS devices_key ON devices (substr(sealed_token, 1, 36));
 
   -- provider is set for an enrollment, device_id and from_generation for a
   -- rotation.
@@ -70,6 +82,21 @@ const schema = `
     expires_at INTEGER NOT NULL
   ) STRICT;
   CREATE INDEX IF NOT EXISTS used_proofs_expiry ON used_proofs (expires_at);
+
+  -- One row: the checkpoint, and after which row the current pass goes on.
+  CREATE TABLE IF NOT EXISTS key_rotation_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    target_kid TEXT NOT NULL,
+    status TEXT NOT NULL,
+    devices_remaining INTEGER NOT NULL,
+    pending_remaining INTEGER NOT NULL,
+    failed_rows INTEGER NOT NULL,
+    unknown_kids TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    completed_at INTEGER,
+    position_table TEXT,
+    position_key TEXT
+  ) STRICT;
 `;
 
 const sweepIntervalMillis = 60 * 60 * 1000;
@@ -360,12 +387,240 @@ export class RelayStoreObject extends DurableObject {
     return marked !== undefined;
   }
 
+  /**
+   * The rewrap's encryption is asynchronous, so it can't be in here: the caller
+   * does it between `readRewrapBatch` and `commitRewrap`.
+   */
+  readRewrapBatch(
+    targetKeyId: string,
+    limit: number,
+    now: EpochMillis,
+  ): RewrapBatch {
+    return this.ctx.storage.transactionSync(() => {
+      this.#sql.exec("DELETE FROM pending_proofs WHERE expires_at <= ?", now);
+      const stored = this.#rotation();
+      const previous =
+        stored?.checkpoint.targetKeyId === targetKeyId ? stored : null;
+      let from = previous?.position ?? null;
+      this.#saveRotation(
+        {
+          targetKeyId,
+          failedRows: previous?.checkpoint.failedRows ?? 0,
+          unknownKeyIds: previous?.checkpoint.unknownKeyIds ?? [],
+          updatedAt: now,
+        },
+        from,
+      );
+
+      // One more than asked for, to know whether the pass ends here.
+      let rows = this.#candidates(targetKeyId, from, limit + 1);
+      if (rows.length === 0 && from) {
+        from = null;
+        rows = this.#candidates(targetKeyId, from, limit + 1);
+      }
+      const batch = rows.slice(0, limit);
+      const last = batch.at(-1);
+      const next =
+        last && rows.length > limit
+          ? { table: last.table, key: last.key }
+          : null;
+      return { rows: batch, from, next };
+    });
+  }
+
+  commitRewrap(input: CommitRewrap): number {
+    return this.ctx.storage.transactionSync(() => {
+      const previous = this.#rotation()?.checkpoint;
+      if (previous?.targetKeyId !== input.targetKeyId) return 0;
+      let count = 0;
+      for (const { table, key, sealedToken, rewrapped } of input.rewrapped) {
+        const swapped = this.#first(
+          table === "devices"
+            ? `UPDATE devices SET sealed_token = ?
+               WHERE device_id = ? AND sealed_token = ? RETURNING device_id`
+            : `UPDATE pending_proofs SET sealed_token = ?
+               WHERE handle_hash = ? AND sealed_token = ? RETURNING handle_hash`,
+          rewrapped,
+          key,
+          sealedToken,
+        );
+        if (swapped) count += 1;
+      }
+      const failed = input.failed.filter(({ table, key, sealedToken }) =>
+        this.#first(
+          table === "devices"
+            ? "SELECT 1 FROM devices WHERE device_id = ? AND sealed_token = ?"
+            : `SELECT 1 FROM pending_proofs
+               WHERE handle_hash = ? AND sealed_token = ?`,
+          key,
+          sealedToken,
+        ),
+      );
+      const earlier = input.from === null ? null : previous;
+      this.#saveRotation(
+        {
+          targetKeyId: input.targetKeyId,
+          failedRows: (earlier?.failedRows ?? 0) + failed.length,
+          unknownKeyIds: [
+            ...(earlier?.unknownKeyIds ?? []),
+            ...failed.flatMap(({ unknownKeyId }) => unknownKeyId ?? []),
+          ],
+          updatedAt: input.now,
+        },
+        input.next,
+      );
+      return count;
+    });
+  }
+
+  inspectRotation(targetKeyId: string): ShardInspection {
+    return {
+      checkpoint: this.#rotation()?.checkpoint ?? null,
+      ...this.#remaining(targetKeyId),
+    };
+  }
+
+  #rotation(): {
+    readonly checkpoint: RotationCheckpoint;
+    readonly position: RowPosition | null;
+  } | null {
+    const row = this.#first<{
+      target_kid: string;
+      status: RotationStatus;
+      devices_remaining: number;
+      pending_remaining: number;
+      failed_rows: number;
+      unknown_kids: string;
+      updated_at: number;
+      completed_at: number | null;
+      position_table: SealedTable | null;
+      position_key: string | null;
+    }>("SELECT * FROM key_rotation_state");
+    if (!row) return null;
+    const { position_table: table, position_key: key } = row;
+    return {
+      checkpoint: {
+        targetKeyId: row.target_kid,
+        status: row.status,
+        devicesRemaining: row.devices_remaining,
+        pendingRemaining: row.pending_remaining,
+        failedRows: row.failed_rows,
+        unknownKeyIds: JSON.parse(row.unknown_kids) as string[],
+        updatedAt: row.updated_at,
+        completedAt: row.completed_at,
+      },
+      position: table !== null && key !== null ? { table, key } : null,
+    };
+  }
+
+  /** Counts the rows anew, so call it last in the transaction. */
+  #saveRotation(
+    current: Pick<
+      RotationCheckpoint,
+      "targetKeyId" | "failedRows" | "unknownKeyIds" | "updatedAt"
+    >,
+    position: RowPosition | null,
+  ): void {
+    const next = nextCheckpoint(this.#rotation()?.checkpoint ?? null, {
+      ...current,
+      ...this.#remaining(current.targetKeyId),
+    });
+    this.#sql.exec(
+      `INSERT OR REPLACE INTO key_rotation_state (id, target_kid, status,
+         devices_remaining, pending_remaining, failed_rows, unknown_kids,
+         updated_at, completed_at, position_table, position_key)
+       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      next.targetKeyId,
+      next.status,
+      next.devicesRemaining,
+      next.pendingRemaining,
+      next.failedRows,
+      JSON.stringify(next.unknownKeyIds),
+      next.updatedAt,
+      next.completedAt,
+      position?.table ?? null,
+      position?.key ?? null,
+    );
+  }
+
+  #remaining(targetKeyId: string) {
+    const range = keyRange(targetKeyId);
+    const count = (table: SealedTable) =>
+      this.#first<{ n: number }>(
+        `SELECT count(*) AS n FROM ${table} WHERE ${notInRange}`,
+        ...range,
+      )?.n ?? 0;
+    return {
+      devicesRemaining: count("devices"),
+      pendingRemaining: count("pending_proofs"),
+    };
+  }
+
+  /** Rows that the key didn't seal: pending proofs first, each table by key. */
+  #candidates(
+    targetKeyId: string,
+    from: RowPosition | null,
+    limit: number,
+  ): RewrapCandidate[] {
+    const range = keyRange(targetKeyId);
+    const pending =
+      from?.table === "devices"
+        ? []
+        : this.#sql
+            .exec<CandidateRow>(
+              `SELECT 'pending_proofs' AS "table", handle_hash AS key,
+                 coalesce(provider, (SELECT provider FROM devices
+                   WHERE devices.device_id = pending_proofs.device_id))
+                   AS provider,
+                 sealed_token
+               FROM pending_proofs
+               WHERE (${notInRange}) AND handle_hash > ?3
+               ORDER BY handle_hash LIMIT ?4`,
+              ...range,
+              from?.key ?? "",
+              limit,
+            )
+            .toArray();
+    const devices = this.#sql
+      .exec<CandidateRow>(
+        `SELECT 'devices' AS "table", device_id AS key, provider, sealed_token
+         FROM devices WHERE (${notInRange}) AND device_id > ?3
+         ORDER BY device_id LIMIT ?4`,
+        ...range,
+        from?.table === "devices" ? from.key : "",
+        limit - pending.length,
+      )
+      .toArray();
+    return [...pending, ...devices].map(({ sealed_token, ...row }) => ({
+      ...row,
+      sealedToken: sealed_token as SealedToken,
+    }));
+  }
+
   #first<Row extends Record<string, SqlStorageValue>>(
     query: string,
     ...bindings: SqlStorageValue[]
   ): Row | undefined {
     return this.#sql.exec<Row>(query, ...bindings).toArray()[0];
   }
+}
+
+type CandidateRow = {
+  table: SealedTable;
+  key: string;
+  provider: Provider | null;
+  sealed_token: string;
+};
+
+/** Not LIKE, which ignores case and takes the "_" of a key ID for any character. */
+const notInRange =
+  "substr(sealed_token, 1, 36) < ?1 OR substr(sealed_token, 1, 36) >= ?2";
+
+/** From the key's prefix to the first text after all that start with it. */
+function keyRange(targetKeyId: string): [string, string] {
+  const prefix = sealedTokenPrefix(targetKeyId);
+  // "/" comes right after the "." at the end.
+  return [prefix, `${prefix.slice(0, -1)}/`];
 }
 
 type DeviceRow = {

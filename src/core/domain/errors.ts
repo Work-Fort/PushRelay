@@ -80,3 +80,13 @@ export class RelayError extends Error {
 export class ConfigurationError extends Error {
   override readonly name = "ConfigurationError";
 }
+
+/** A stored token was sealed with a key that the keyring doesn't have. */
+export class UnknownKeyError extends Error {
+  override readonly name = "UnknownKeyError";
+
+  /** `keyId` names the key. It is not a secret. */
+  constructor(readonly keyId: string) {
+    super("sealed with an unknown key");
+  }
+}

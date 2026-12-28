@@ -16,9 +16,15 @@ enabled = false
 RELAY_ORIGIN = "http://localhost:8787"
 
 # Secrets are never set here. Use `wrangler secret put <name>`:
-#   PROVIDER_TOKEN_KEY  32 random bytes, base64url without padding
+#   PROVIDER_TOKEN_KEYS the keyring that encrypts provider tokens, as JSON:
+#                       {"active":"<key ID>","keys":{"<key ID>":"<key>"}}, each
+#                       key 32 random bytes, base64url without padding.
 #   FCM_SERVICE_ACCOUNT the JSON key file of a service account that may send with
 #                       FCM. Also needs the variable FCM_ANDROID_PACKAGE.
+
+# Seals stored provider tokens with the active key again, a part each time.
+[triggers]
+crons = ["*/15 * * * *"]
 
 [[durable_objects.bindings]]
 name = "RELAY_STORE"
@@ -35,3 +41,11 @@ class_name = "RateLimiterObject"
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["RateLimiterObject"]
+
+[[durable_objects.bindings]]
+name = "KEY_ROTATION"
+class_name = "KeyRotationObject"
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["KeyRotationObject"]

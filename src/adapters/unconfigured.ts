@@ -26,6 +26,9 @@ export const unconfiguredApns: ApnsProviderPort = {
 };
 
 export const unconfiguredSecretBox: SecretBoxPort = {
+  get activeKeyId(): string {
+    throw new ConfigurationError("secret box is not configured");
+  },
   seal: refuse("secret box"),
   open: refuse("secret box"),
 };

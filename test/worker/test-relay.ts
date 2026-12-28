@@ -3,6 +3,7 @@ import { DurableObjectRateLimiter } from "../../src/adapters/cloudflare/durable-
 import type { Env } from "../../src/adapters/cloudflare/worker.js";
 import { handleTestRequest, type Settings } from "../support/relay-under-test.js";
 
+export { KeyRotationObject } from "../../src/adapters/cloudflare/key-rotation-object.js";
 export { RateLimiterObject } from "../../src/adapters/cloudflare/rate-limiter-object.js";
 export { RelayStoreObject } from "../../src/adapters/cloudflare/relay-store-object.js";
 

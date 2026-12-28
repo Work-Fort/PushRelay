@@ -1,19 +1,31 @@
+import {
+  nextCheckpoint,
+  sealedTokenPrefix,
+} from "../../core/index.js";
 import type {
   BeginWake,
   BeginWakeResult,
   ClaimProof,
   CompleteEnrollment,
   CompleteRotation,
+  CommitRewrap,
   CompletionResult,
   Device,
   EpochMillis,
   FinishWake,
+  KeyRotationStorePort,
   PendingProof,
   Registration,
+  RewrapBatch,
+  RewrapCandidate,
+  RotationCheckpoint,
   RotationResult,
+  RowPosition,
   SealedToken,
   SecretHash,
   Shard,
+  ShardInspection,
+  ShardKeyRotationPort,
   ShardStorePort,
   StorePort,
   WakeGrant,
@@ -36,10 +48,27 @@ interface WakeRow {
 const refused: CompletionResult = { kind: "refused" };
 
 /** For tests and local use. */
-export class MemoryStore implements StorePort {
+export class MemoryStore implements StorePort, KeyRotationStorePort {
   readonly #shards = new Map<Shard, MemoryShard>();
+  #cursor: Shard | null = null;
 
   forShard(shard: Shard): ShardStorePort {
+    return this.#shard(shard);
+  }
+
+  rotationOf(shard: Shard): ShardKeyRotationPort {
+    return this.#shard(shard);
+  }
+
+  async loadCursor(): Promise<Shard | null> {
+    return this.#cursor;
+  }
+
+  async saveCursor(shard: Shard): Promise<void> {
+    this.#cursor = shard;
+  }
+
+  #shard(shard: Shard): MemoryShard {
     const store = this.#shards.get(shard) ?? new MemoryShard();
     this.#shards.set(shard, store);
     return store;
@@ -48,15 +77,18 @@ export class MemoryStore implements StorePort {
 
 /**
  * No method awaits anything, so each runs as one step and is atomic. Expired
- * entries are ignored but never deleted.
+ * entries are ignored, but only a rewrap deletes any.
  */
-class MemoryShard implements ShardStorePort {
+class MemoryShard implements ShardStorePort, ShardKeyRotationPort {
   readonly #pending = new Map<SecretHash, PendingProof>();
   readonly #devices = new Map<string, DeviceRow>();
   readonly #registrations = new Map<string, Registration>();
   /** By registration ID, then by idempotency key. */
   readonly #wakes = new Map<string, Map<SecretHash, WakeRow>>();
   readonly #proofs = new Map<SecretHash, EpochMillis>();
+  #checkpoint: RotationCheckpoint | null = null;
+  /** Where the current pass of the rewrap is. */
+  #position: RowPosition | null = null;
 
   async createPending(pending: PendingProof): Promise<boolean> {
     if (pending.purpose === "rotation" && !this.#devices.has(pending.deviceId)) {
@@ -232,4 +264,138 @@ class MemoryShard implements ShardStorePort {
     this.#devices.set(deviceId, { ...row, gone: true });
     return true;
   }
+
+  async readBatch(
+    targetKeyId: string,
+    limit: number,
+    now: EpochMillis,
+  ): Promise<RewrapBatch> {
+    for (const { handleHash, expiresAt } of [...this.#pending.values()]) {
+      if (now >= expiresAt) this.#pending.delete(handleHash);
+    }
+    const previous =
+      this.#checkpoint?.targetKeyId === targetKeyId ? this.#checkpoint : null;
+    if (!previous) this.#position = null;
+    this.#saveCheckpoint(
+      targetKeyId,
+      previous?.failedRows ?? 0,
+      previous?.unknownKeyIds ?? [],
+      now,
+    );
+
+    const candidates = this.#candidates(targetKeyId);
+    let from = this.#position;
+    let rows = candidates.filter((row) => isAfter(row, from));
+    if (rows.length === 0) {
+      from = null;
+      rows = candidates;
+    }
+    const batch = rows.slice(0, limit);
+    const last = batch.at(-1);
+    const next =
+      last && rows.length > limit ? { table: last.table, key: last.key } : null;
+    return { rows: batch, from, next };
+  }
+
+  async commit(input: CommitRewrap): Promise<number> {
+    const previous = this.#checkpoint;
+    if (previous?.targetKeyId !== input.targetKeyId) return 0;
+    let count = 0;
+    for (const row of input.rewrapped) {
+      if (this.#sealedToken(row) !== row.sealedToken) continue;
+      const { key, rewrapped: sealedToken } = row;
+      const pending = this.#pending.get(key as SecretHash);
+      const device = this.#devices.get(key);
+      if (row.table === "pending_proofs" && pending) {
+        this.#pending.set(pending.handleHash, { ...pending, sealedToken });
+      } else if (row.table === "devices" && device) {
+        this.#devices.set(key, { ...device, sealedToken });
+      }
+      count += 1;
+    }
+    const failed = input.failed.filter(
+      (row) => this.#sealedToken(row) === row.sealedToken,
+    );
+    const earlier = input.from === null ? null : previous;
+    this.#position = input.next;
+    this.#saveCheckpoint(
+      input.targetKeyId,
+      (earlier?.failedRows ?? 0) + failed.length,
+      [
+        ...(earlier?.unknownKeyIds ?? []),
+        ...failed.flatMap(({ unknownKeyId }) => unknownKeyId ?? []),
+      ],
+      input.now,
+    );
+    return count;
+  }
+
+  async inspect(targetKeyId: string): Promise<ShardInspection> {
+    return { checkpoint: this.#checkpoint, ...this.#remaining(targetKeyId) };
+  }
+
+  #saveCheckpoint(
+    targetKeyId: string,
+    failedRows: number,
+    unknownKeyIds: readonly string[],
+    updatedAt: EpochMillis,
+  ): void {
+    this.#checkpoint = nextCheckpoint(this.#checkpoint, {
+      targetKeyId,
+      ...this.#remaining(targetKeyId),
+      failedRows,
+      unknownKeyIds,
+      updatedAt,
+    });
+  }
+
+  #remaining(targetKeyId: string) {
+    const rows = this.#candidates(targetKeyId);
+    const devices = rows.filter(({ table }) => table === "devices").length;
+    return {
+      devicesRemaining: devices,
+      pendingRemaining: rows.length - devices,
+    };
+  }
+
+  #sealedToken({ table, key }: RowPosition): SealedToken | undefined {
+    return table === "devices"
+      ? this.#devices.get(key)?.sealedToken
+      : this.#pending.get(key as SecretHash)?.sealedToken;
+  }
+
+  /** Pending proofs first, and each table by key. */
+  #candidates(targetKeyId: string): RewrapCandidate[] {
+    const pending = [...this.#pending.values()].map(
+      (row): RewrapCandidate => ({
+        table: "pending_proofs",
+        key: row.handleHash,
+        provider:
+          row.purpose === "enrollment"
+            ? row.provider
+            : (this.#devices.get(row.deviceId)?.device.provider ?? null),
+        sealedToken: row.sealedToken,
+      }),
+    );
+    const devices = [...this.#devices.values()].map(
+      ({ device, sealedToken }): RewrapCandidate => ({
+        table: "devices",
+        key: device.deviceId,
+        provider: device.provider,
+        sealedToken,
+      }),
+    );
+    const byKey = (a: RowPosition, b: RowPosition) =>
+      a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+    const prefix = sealedTokenPrefix(targetKeyId);
+    return [...pending.sort(byKey), ...devices.sort(byKey)].filter(
+      ({ sealedToken }) => !sealedToken.startsWith(prefix),
+    );
+  }
+}
+
+function isAfter(row: RowPosition, position: RowPosition | null): boolean {
+  if (!position) return true;
+  if (row.table !== position.table) return row.table === "devices";
+  return row.key > position.key;
 }
