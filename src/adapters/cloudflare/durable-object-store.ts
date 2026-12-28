@@ -8,12 +8,15 @@ import type {
   Device,
   EpochMillis,
   FinishWake,
+  ImportResult,
   PendingProof,
   Registration,
   RotationResult,
   SecretHash,
   Shard,
+  ShardSnapshot,
   ShardStorePort,
+  SnapshotPort,
   StorePort,
   WakeGrant,
 } from "../../core/index.js";
@@ -25,13 +28,28 @@ export function shardObjectName(shard: Shard): string {
 }
 
 /** StorePort with one RelayStoreObject for each shard. */
-export class DurableObjectStore implements StorePort {
+export class DurableObjectStore implements StorePort, SnapshotPort {
   constructor(
     private readonly namespace: DurableObjectNamespace<RelayStoreObject>,
   ) {}
 
   forShard(shard: Shard): ShardStorePort {
     return new DurableObjectShard(this.namespace, shard);
+  }
+
+  async exportShardSnapshot(shard: Shard): Promise<ShardSnapshot> {
+    return this.#object(shard).exportShardSnapshot(shard);
+  }
+
+  async importShardSnapshot(
+    shard: Shard,
+    snapshot: unknown,
+  ): Promise<ImportResult> {
+    return this.#object(shard).importShardSnapshot(shard, snapshot);
+  }
+
+  #object(shard: Shard): DurableObjectStub<RelayStoreObject> {
+    return this.namespace.get(this.namespace.idFromName(shardObjectName(shard)));
   }
 }
 

@@ -16,6 +16,19 @@ jobs:
   ci:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          # Only for the tests of this job, which has its own server.
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -24,3 +37,5 @@ jobs:
         with:
           cache: true
       - run: mise run ci
+        env:
+          POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres

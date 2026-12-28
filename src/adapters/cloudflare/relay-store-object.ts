@@ -1,5 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
-import { nextCheckpoint, sealedTokenPrefix } from "../../core/index.js";
+import {
+  nextCheckpoint,
+  parseShardSnapshot,
+  sealedTokenPrefix,
+  shardSnapshotVersion,
+  withoutRevoked,
+} from "../../core/index.js";
 import type {
   BeginWake,
   BeginWakeResult,
@@ -11,6 +17,7 @@ import type {
   Device,
   EpochMillis,
   FinishWake,
+  ImportResult,
   PendingProof,
   Provider,
   Registration,
@@ -23,9 +30,12 @@ import type {
   SealedTable,
   SealedToken,
   SecretHash,
+  Shard,
   ShardInspection,
+  ShardSnapshot,
   WakeGrant,
 } from "../../core/index.js";
+import { shardObjectName } from "./durable-object-store.js";
 
 const schema = `
   CREATE TABLE IF NOT EXISTS devices (
@@ -39,6 +49,11 @@ const schema = `
   -- Long enough for the version and key ID, so that the devices that a key
   -- didn't seal are found without reading the others.
   CREATE INDEX IF NOT EXISTS devices_key ON devices (substr(sealed_token, 1, 36));
+
+  -- Only IDs, so that no import brings a revoked device back.
+  CREATE TABLE IF NOT EXISTS revoked_devices (
+    device_id TEXT PRIMARY KEY
+  ) STRICT;
 
   -- provider is set for an enrollment, device_id and from_generation for a
   -- rotation.
@@ -267,6 +282,11 @@ export class RelayStoreObject extends DurableObject {
   revokeDevice(deviceId: string): void {
     this.ctx.storage.transactionSync(() => {
       this.#sql.exec(
+        `INSERT OR IGNORE INTO revoked_devices
+         SELECT device_id FROM devices WHERE device_id = ?`,
+        deviceId,
+      );
+      this.#sql.exec(
         `DELETE FROM wakes WHERE registration_id IN
            (SELECT registration_id FROM registrations WHERE device_id = ?)`,
         deviceId,
@@ -480,6 +500,123 @@ export class RelayStoreObject extends DurableObject {
     };
   }
 
+  /**
+   * See SnapshotPort. Only for code that has a binding to this class: the Worker
+   * has no route for it.
+   */
+  exportShardSnapshot(shard: Shard): ShardSnapshot {
+    this.#checkShard(shard);
+    return this.ctx.storage.transactionSync(() => {
+      const [rotation = null] = this.#rows(
+        "key_rotation_state",
+        snapshotColumns.key_rotation_state,
+      );
+      return parseShardSnapshot(
+        {
+          schema_version: shardSnapshotVersion,
+          shard,
+          devices: this.#rows("devices", snapshotColumns.devices).map(
+            (row) => ({ ...row, gone: row["gone"] === 1 }),
+          ),
+          revoked_devices: this.#revokedDevices(),
+          pending_proofs: this.#rows(
+            "pending_proofs",
+            snapshotColumns.pending_proofs,
+          ),
+          registrations: this.#rows(
+            "registrations",
+            snapshotColumns.registrations,
+          ),
+          wakes: this.#rows("wakes", snapshotColumns.wakes).map((row) => ({
+            ...row,
+            accepted: row["accepted"] === 1,
+          })),
+          used_proofs: this.#rows("used_proofs", snapshotColumns.used_proofs),
+          key_rotation_state: rotation && {
+            ...rotation,
+            unknown_kids: JSON.parse(String(rotation["unknown_kids"])),
+          },
+        },
+        shard,
+      );
+    });
+  }
+
+  /** See SnapshotPort, and `exportShardSnapshot`. */
+  importShardSnapshot(shard: Shard, value: unknown): ImportResult {
+    this.#checkShard(shard);
+    const parsed = parseShardSnapshot(value, shard);
+    return this.ctx.storage.transactionSync(() => {
+      const isEmpty = contentTables.every(
+        (table) => !this.#first(`SELECT 1 FROM ${table} LIMIT 1`),
+      );
+      if (!isEmpty) return { kind: "not_empty" };
+
+      const snapshot = withoutRevoked(parsed, this.#revokedDevices());
+      for (const table of contentTables) {
+        this.#insert(table, snapshotColumns[table], snapshot[table]);
+      }
+      for (const deviceId of snapshot.revoked_devices) {
+        this.#sql.exec(
+          "INSERT OR IGNORE INTO revoked_devices VALUES (?)",
+          deviceId,
+        );
+      }
+      this.#sql.exec("DELETE FROM key_rotation_state");
+      const { key_rotation_state: rotation } = snapshot;
+      if (rotation) {
+        this.#insert(
+          "key_rotation_state",
+          ["id", ...snapshotColumns.key_rotation_state],
+          [{ id: 1, ...rotation }],
+        );
+      }
+      return {
+        kind: "imported",
+        devices: snapshot.devices.length,
+        revokedDevices: parsed.devices.length - snapshot.devices.length,
+      };
+    });
+  }
+
+  /** An object only knows its shard by its name. */
+  #checkShard(shard: Shard): void {
+    if (this.ctx.id.name !== shardObjectName(shard)) {
+      throw new Error("called for another shard");
+    }
+  }
+
+  #revokedDevices(): string[] {
+    return this.#rows("revoked_devices", ["device_id"]).map((row) =>
+      String(row["device_id"]),
+    );
+  }
+
+  /** Whole tables, in an order that is always the same: see `snapshotColumns`. */
+  #rows(table: string, columns: readonly string[]) {
+    return this.#sql
+      .exec(
+        `SELECT ${columns.join()} FROM ${table}
+         ORDER BY ${columns.slice(0, 2).join()}`,
+      )
+      .toArray();
+  }
+
+  #insert(
+    table: string,
+    columns: readonly string[],
+    rows: readonly object[],
+  ): void {
+    for (const row of rows) {
+      const values = new Map<string, unknown>(Object.entries(row));
+      this.#sql.exec(
+        `INSERT INTO ${table} (${columns.join()})
+         VALUES (${columns.map(() => "?").join()})`,
+        ...columns.map((column) => toSqlValue(values.get(column))),
+      );
+    }
+  }
+
   #rotation(): {
     readonly checkpoint: RotationCheckpoint;
     readonly position: RowPosition | null;
@@ -603,6 +740,76 @@ export class RelayStoreObject extends DurableObject {
   ): Row | undefined {
     return this.#sql.exec<Row>(query, ...bindings).toArray()[0];
   }
+}
+
+/**
+ * What a snapshot has of each table, the key first. No key has more than two
+ * columns, so ordering by the first two always gives the same order.
+ */
+const snapshotColumns = {
+  devices: [
+    "device_id",
+    "credential_hash",
+    "provider",
+    "provider_generation",
+    "sealed_token",
+    "gone",
+  ],
+  pending_proofs: [
+    "handle_hash",
+    "challenge_hash",
+    "purpose",
+    "provider",
+    "device_id",
+    "from_generation",
+    "sealed_token",
+    "expires_at",
+  ],
+  registrations: [
+    "registration_id",
+    "generation",
+    "device_id",
+    "wake_token_hash",
+    "sender_key_thumbprint",
+    "expires_at",
+  ],
+  wakes: [
+    "registration_id",
+    "key_hash",
+    "attempt_id",
+    "accepted",
+    "lease_expires_at",
+    "key_expires_at",
+  ],
+  used_proofs: ["proof_hash", "expires_at"],
+  key_rotation_state: [
+    "target_kid",
+    "status",
+    "devices_remaining",
+    "pending_remaining",
+    "failed_rows",
+    "unknown_kids",
+    "updated_at",
+    "completed_at",
+    "position_table",
+    "position_key",
+  ],
+} as const;
+
+/** The tables that make a shard not empty. */
+const contentTables = [
+  "devices",
+  "pending_proofs",
+  "registrations",
+  "wakes",
+  "used_proofs",
+] as const;
+
+/** SQLite has neither booleans nor arrays. */
+function toSqlValue(value: unknown): SqlStorageValue {
+  if (typeof value === "boolean") return value ? 1 : 0;
+  if (Array.isArray(value)) return JSON.stringify(value);
+  return value as SqlStorageValue;
 }
 
 type CandidateRow = {

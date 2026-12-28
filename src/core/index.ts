@@ -3,6 +3,7 @@ export * from "./crypto/secret-hash.js";
 export * from "./domain/errors.js";
 export * from "./domain/models.js";
 export * from "./domain/sealed-token.js";
+export * from "./domain/shard-snapshot.js";
 export * from "./http/outbound.js";
 export {
   createRelayHandler,

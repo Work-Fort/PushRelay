@@ -19,6 +19,16 @@ export default defineConfig({
           testTimeout: 30_000,
         },
       },
+      {
+        // Needs a real PostgreSQL: see global-setup.ts.
+        test: {
+          name: "postgres",
+          include: ["test/postgres/**/*.test.ts"],
+          globalSetup: "test/postgres/global-setup.ts",
+          hookTimeout: 60_000,
+          testTimeout: 30_000,
+        },
+      },
     ],
   },
 });
