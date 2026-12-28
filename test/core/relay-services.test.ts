@@ -121,8 +121,8 @@ describe("a challenge that isn't accepted", () => {
     expect(answer.headers.get("Retry-After")).toBe("7");
   });
 
-  it("doesn't say that the token is dead", async () => {
-    fcm.nextResult = { kind: "unregistered" };
+  it.each(["unregistered", "rejected"] as const)("doesn't say %s", async (kind) => {
+    fcm.nextResult = { kind };
     const answer = await begin(body);
     expect(answer.status).toBe(200);
     expect(Object.keys(answer.body)).toEqual(["pending_handle", "expires_at"]);

@@ -22,6 +22,11 @@ export type PushResult =
    * APNs 410 Unregistered). Nothing else may be reported as this.
    */
   | { readonly kind: "unregistered" }
+  /**
+   * The provider doesn't take this token from this relay, for example because it
+   * is malformed or of another app. That doesn't prove that it is dead.
+   */
+  | { readonly kind: "rejected" }
   /** Temporary: throttled, unreachable or a provider error. */
   | { readonly kind: "unavailable"; readonly retryAfterSeconds?: number }
   /** The relay's own problem, such as refused credentials. */
