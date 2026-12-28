@@ -2,5 +2,7 @@
   // Everything that goes into the Worker, with the Workers runtime types.
   "extends": "./tsconfig.base.json",
   "compilerOptions": { "lib": ["ES2023"], "types": ["@cloudflare/workers-types"] },
-  "include": ["src"]
+  "include": ["src"],
+  // Has its own tsconfig.postgres.json.
+  "exclude": ["src/adapters/postgres"]
 }

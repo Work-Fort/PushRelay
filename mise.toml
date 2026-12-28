@@ -16,7 +16,7 @@ description = "Run every check"
 depends = ["typecheck", "check-boundary", "test", "build"]
 
 [tasks.test]
-description = "Run the unit tests, and the Worker's tests in workerd"
+description = "Run the unit tests, the Worker's tests in workerd and the PostgreSQL tests"
 depends = ["install"]
 run = "npm run test"
 
