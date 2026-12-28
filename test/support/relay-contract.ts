@@ -111,12 +111,15 @@ export function describeDpopContract(name: string, open: OpenRelay): void {
     });
 
     describe("dpop_ed25519.json, against POST /v1/wake", () => {
-      // Signed again, for a wake token and an origin of this relay.
+      // Signed again, for a wake token and an origin of this relay. The jti is
+      // new too: the random shard can be one where a case above has used it.
       it.each(dpopFixture.cases)("$id", async ({ steps }) => {
         const { credential } = await client.enroll();
         const { wakeToken } = await client.register(credential);
+        const jtiPrefix = randomUUID();
         const adapt = (text: string) =>
           text
+            .replace('"jti":"', `$&${jtiPrefix}-`)
             .replace(dpopFixture.registration.ath, sha256(wakeToken))
             .replace(new URL(dpopFixture.relay.url).origin, relay.origin);
         for (const step of steps) {
