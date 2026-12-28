@@ -1,9 +1,12 @@
 import type { Provider } from "../domain/models.js";
 
-/** The whole content of a push. Nothing else can be sent to a device. */
+/**
+ * The whole content of a push: a ChallengeEnvelope or a WakeEnvelope of
+ * relay.proto. Nothing else can be sent to a device.
+ */
 export type PushPayload =
-  | { readonly kind: "challenge"; readonly challenge: string }
-  | { readonly kind: "wake"; readonly route: string };
+  | { readonly v: 1; readonly challenge: string }
+  | { readonly v: 1; readonly route: string };
 
 export interface PushMessage {
   /** The opened provider token. Never log it. */

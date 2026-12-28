@@ -10,6 +10,12 @@ export type SecretHash = string & { readonly __brand: "SecretHash" };
 /** A provider token encrypted by a SecretBoxPort. */
 export type SealedToken = string & { readonly __brand: "SealedToken" };
 
+/**
+ * One of 256 independent parts of the store, "00" to "ff". A device and all that
+ * belongs to it are in one shard, which the device's tokens name.
+ */
+export type Shard = string & { readonly __brand: "Shard" };
+
 /** Milliseconds since the Unix epoch. */
 export type EpochMillis = number;
 

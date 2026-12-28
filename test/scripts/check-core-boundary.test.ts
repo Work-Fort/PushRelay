@@ -39,6 +39,7 @@ describe("core boundary guard", () => {
        import type { Message } from "@bufbuild/protobuf";
        import { timestampNow } from "@bufbuild/protobuf/wkt";
        export * from "@workfort/proto";
+       import { jwtVerify } from "jose";
        // import "node:fs";
        const text = 'import "node:fs"';`,
     );

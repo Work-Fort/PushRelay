@@ -12,7 +12,7 @@ PushRelay forwards opaque, zero-knowledge wake notifications to mobile devices (
 
 ## Status
 
-The API is defined by [`workfort/pushrelay/v1/relay.proto`](https://github.com/Work-Fort/Proto/blob/master/proto/workfort/pushrelay/v1/relay.proto). So far `GET /healthz` works and the `/v1` endpoints answer `501`.
+The API is defined by [`workfort/pushrelay/v1/relay.proto`](https://github.com/Work-Fort/Proto/blob/master/proto/workfort/pushrelay/v1/relay.proto). All of it is implemented, but the FCM and APNs senders aren't yet: a deployed relay can't push until they are.
 
 ## Layout
 
@@ -21,10 +21,22 @@ The API is defined by [`workfort/pushrelay/v1/relay.proto`](https://github.com/W
 | `src/core/` | The relay itself: domain, ports and HTTP handler (`createRelayHandler`). Only Web Fetch and Web Crypto. |
 | `src/adapters/memory/` | In-memory ports for tests |
 | `src/adapters/webcrypto/` | AES-GCM encryption of stored provider tokens |
-| `src/adapters/cloudflare/` | Worker entrypoint, and storage in a SQLite-backed Durable Object |
+| `src/adapters/cloudflare/` | Worker entrypoint, with storage and rate limits in SQLite-backed Durable Objects |
 | `test/support/store-contract.ts` | What every storage adapter has to do, run against both |
+| `test/support/relay-contract.ts` | What the whole relay has to do, run on Node.js and in workerd |
+| `test/fixtures/proto-v0.124.0/` | Unchanged copies of `contract-tests/` of [Work-Fort/Proto](https://github.com/Work-Fort/Proto) `v0.124.0` |
 
 The core imports only its own files and an allowlist of pure packages. `scripts/check-core-boundary.mjs` enforces that, and `tsconfig.core.json` checks the core without Node or Cloudflare globals.
+
+## Storage
+
+The store has 256 shards, `00` to `ff`, each a Durable Object of its own named `relay-<shard>`. A device and everything that belongs to it are in one shard, so no operation needs two. The relay's secrets name their shard, as `pr1_<shard>_<256 random bits, base64url>`; the store gets only their hashes. Provider tokens are stored encrypted.
+
+Changing the token format, the shard count or the object names orphans everything that is stored.
+
+## Rate limits
+
+`defaultQuotas` in `src/core/service/limits.ts` has the limits per provider token, registration, sender key, device and address, and the total ones. High-priority wakes beyond their quota are sent with normal priority.
 
 ## Development
 
@@ -46,3 +58,7 @@ mise run build           # bundle the Worker, without deploying
 |---|---|---|
 | `RELAY_ORIGIN` | variable | The exact public origin, such as `https://relay.example.com`. API requests for another origin get a `421`. |
 | `PROVIDER_TOKEN_KEY` | secret | 32 random bytes, base64url without padding. Encrypts provider tokens at rest. |
+
+## License
+
+[Apache-2.0](LICENSE)

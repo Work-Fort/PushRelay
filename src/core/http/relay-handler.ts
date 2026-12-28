@@ -1,4 +1,24 @@
+import type { JsonValue } from "@bufbuild/protobuf";
+import { timestampFromMs } from "@bufbuild/protobuf/wkt";
+import {
+  BeginEnrollmentRequestSchema,
+  BeginEnrollmentResponseSchema,
+  BeginTokenRotationRequestSchema,
+  BeginTokenRotationResponseSchema,
+  CompleteEnrollmentRequestSchema,
+  CompleteEnrollmentResponseSchema,
+  CompleteTokenRotationRequestSchema,
+  CompleteTokenRotationResponseSchema,
+  CreateRegistrationRequestSchema,
+  CreateRegistrationResponseSchema,
+  PushProvider,
+  RevokeDeviceRequestSchema,
+  RevokeRegistrationRequestSchema,
+  WakeRequestSchema,
+  WakeUrgency,
+} from "@workfort/proto";
 import { RelayError } from "../domain/errors.js";
+import type { Provider } from "../domain/models.js";
 import type {
   ApnsProviderPort,
   ClockPort,
@@ -8,7 +28,20 @@ import type {
   SecretBoxPort,
   StorePort,
 } from "../ports/index.js";
-import { jsonResponse } from "./responses.js";
+import {
+  authenticateDevice,
+  beginEnrollment,
+  beginRotation,
+  completeEnrollment,
+  completeRotation,
+  createRegistration,
+  type AuthenticatedDevice,
+} from "../service/devices.js";
+import { addressKey, Limits, type Quotas } from "../service/limits.js";
+import type { ServiceDeps } from "../service/pending.js";
+import { authorizeWake, wake } from "../service/wake.js";
+import { readBody, readCredential } from "./request.js";
+import { emptyResponse, jsonResponse, messageResponse } from "./responses.js";
 import { createRouter, type RelayHandler, type Route } from "./router.js";
 
 export interface RelayDeps {
@@ -24,6 +57,13 @@ export interface RelayDeps {
   readonly rateLimiter: RateLimiterPort;
   readonly secretBox: SecretBoxPort;
   readonly events: EventPort;
+  /**
+   * The client's IP address, from a source that the client can't choose. Null if
+   * it isn't known; all such requests share one quota.
+   */
+  readonly clientAddress: (request: Request) => string | null;
+  /** Replaces some of `defaultQuotas`. */
+  readonly quotas?: Partial<Quotas>;
 }
 
 /** The endpoints of workfort/pushrelay/v1/relay.proto. */
@@ -38,12 +78,184 @@ export const relayPaths = [
   "/v1/wake",
 ] as const;
 
-async function notImplemented(): Promise<Response> {
-  throw new RelayError("not_implemented");
+type RelayPath = (typeof relayPaths)[number];
+
+const wakePath = "/v1/wake" satisfies RelayPath;
+
+function toProvider(provider: PushProvider): Provider {
+  switch (provider) {
+    case PushProvider.FCM:
+      return "fcm";
+    case PushProvider.APNS:
+      return "apns";
+    default:
+      throw new RelayError("invalid_request");
+  }
+}
+
+/** The key as it was sent, because a private part isn't in the message. */
+function senderKeyOf(json: Readonly<Record<string, JsonValue>>): JsonValue {
+  const { sender_public_key_jwk: snake, senderPublicKeyJwk: camel } = json;
+  if (snake !== undefined && camel !== undefined) {
+    throw new RelayError("invalid_request");
+  }
+  return snake ?? camel ?? null;
+}
+
+function idempotencyKeyOf(request: Request): string {
+  const key = request.headers.get("Idempotency-Key") ?? "";
+  if (!/^[\x21-\x7e]{1,255}$/.test(key)) throw new RelayError("invalid_request");
+  return key;
 }
 
 /** The whole relay as a function of a standard Request. */
 export function createRelayHandler(deps: RelayDeps): RelayHandler {
+  const limits = new Limits(deps.rateLimiter, deps.quotas);
+  const services: ServiceDeps = {
+    store: deps.store,
+    fcm: deps.fcm,
+    apns: deps.apns,
+    clock: deps.clock,
+    secretBox: deps.secretBox,
+    limits,
+  };
+
+  /** A route that anyone may call. */
+  const open =
+    (handle: (request: Request) => Promise<Response>): RelayHandler =>
+    async (request) => {
+      await limits.take([
+        "manage-address",
+        addressKey(deps.clientAddress(request)),
+      ]);
+      return handle(request);
+    };
+
+  /** A route for the holder of a device credential. */
+  const managed = (
+    handle: (request: Request, device: AuthenticatedDevice) => Promise<Response>,
+  ): RelayHandler =>
+    open(async (request) =>
+      handle(
+        request,
+        await authenticateDevice(services, readCredential(request, "Bearer")),
+      ),
+    );
+
+  const handlers: Record<RelayPath, RelayHandler> = {
+    "/v1/enrollments": open(async (request) => {
+      const { message } = await readBody(request, BeginEnrollmentRequestSchema);
+      const { pendingHandle, expiresAt } = await beginEnrollment(services, {
+        provider: toProvider(message.provider),
+        providerToken: message.providerToken,
+        address: deps.clientAddress(request),
+      });
+      return messageResponse(200, BeginEnrollmentResponseSchema, {
+        pendingHandle,
+        expiresAt: timestampFromMs(expiresAt),
+      });
+    }),
+
+    "/v1/enrollments/complete": open(async (request) => {
+      const { message } = await readBody(
+        request,
+        CompleteEnrollmentRequestSchema,
+      );
+      return messageResponse(
+        200,
+        CompleteEnrollmentResponseSchema,
+        await completeEnrollment(services, message),
+      );
+    }),
+
+    "/v1/token-rotations": managed(async (request, device) => {
+      const { message } = await readBody(
+        request,
+        BeginTokenRotationRequestSchema,
+      );
+      const { pendingHandle, expiresAt } = await beginRotation(
+        services,
+        device,
+        {
+          providerToken: message.providerToken,
+          address: deps.clientAddress(request),
+        },
+      );
+      return messageResponse(200, BeginTokenRotationResponseSchema, {
+        pendingHandle,
+        expiresAt: timestampFromMs(expiresAt),
+      });
+    }),
+
+    "/v1/token-rotations/complete": managed(async (request, device) => {
+      const { message } = await readBody(
+        request,
+        CompleteTokenRotationRequestSchema,
+      );
+      return messageResponse(200, CompleteTokenRotationResponseSchema, {
+        providerGeneration: await completeRotation(services, device, message),
+      });
+    }),
+
+    "/v1/registrations": managed(async (request, device) => {
+      const { message, json } = await readBody(
+        request,
+        CreateRegistrationRequestSchema,
+      );
+      const { expiresAt, ...registration } = await createRegistration(
+        services,
+        device,
+        {
+          senderPublicKeyJwk: senderKeyOf(json),
+          ttlSeconds: message.ttlSeconds,
+        },
+      );
+      return messageResponse(201, CreateRegistrationResponseSchema, {
+        ...registration,
+        expiresAt: timestampFromMs(expiresAt),
+      });
+    }),
+
+    "/v1/registrations/revoke": managed(async (request, device) => {
+      const { message } = await readBody(
+        request,
+        RevokeRegistrationRequestSchema,
+      );
+      if (!message.registrationId) throw new RelayError("invalid_request");
+      await device.store.revokeRegistration(
+        device.deviceId,
+        message.registrationId,
+      );
+      return emptyResponse(204);
+    }),
+
+    "/v1/device/revoke": managed(async (request, device) => {
+      await readBody(request, RevokeDeviceRequestSchema);
+      await device.store.revokeDevice(device.deviceId);
+      return emptyResponse(204);
+    }),
+
+    [wakePath]: async (request) => {
+      await limits.take([
+        "wake-address",
+        addressKey(deps.clientAddress(request)),
+      ]);
+      const authorized = await authorizeWake(deps.store, {
+        wakeToken: readCredential(request, "DPoP"),
+        proof: request.headers.get("DPoP"),
+        url: deps.origin + wakePath,
+        now: deps.clock.now(),
+      });
+      const idempotencyKey = idempotencyKeyOf(request);
+      const { message } = await readBody(request, WakeRequestSchema);
+      const outcome = await wake(services, authorized, {
+        idempotencyKey,
+        high: message.urgency === WakeUrgency.HIGH,
+      });
+      return emptyResponse(outcome === "duplicate" ? 200 : 202);
+    },
+  };
+
   const routes: Route[] = [
     {
       method: "GET",
@@ -52,7 +264,7 @@ export function createRelayHandler(deps: RelayDeps): RelayHandler {
       handle: async () => jsonResponse(200, '{"status":"ok"}'),
     },
     ...relayPaths.map(
-      (path): Route => ({ method: "POST", path, handle: notImplemented }),
+      (path): Route => ({ method: "POST", path, handle: handlers[path] }),
     ),
   ];
   return createRouter(routes, deps);

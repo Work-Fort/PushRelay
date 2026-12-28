@@ -10,31 +10,52 @@ import type {
   FinishWake,
   PendingProof,
   Registration,
+  RotationResult,
   SecretHash,
+  Shard,
+  ShardStorePort,
   StorePort,
   WakeGrant,
 } from "../../core/index.js";
 import type { RelayStoreObject } from "./relay-store-object.js";
 
-/**
- * StorePort over RelayStoreObject. All state is in one object, which makes every
- * step strongly consistent and limits the relay to what one object can handle.
- * Splitting it needs identifiers that name their shard.
- */
-export class DurableObjectStore implements StorePort {
-  readonly #namespace: DurableObjectNamespace<RelayStoreObject>;
+/** The name of the object that holds a shard. Changing it loses the data. */
+export function shardObjectName(shard: Shard): string {
+  return `relay-${shard}`;
+}
 
-  constructor(namespace: DurableObjectNamespace<RelayStoreObject>) {
+/** StorePort with one RelayStoreObject for each shard. */
+export class DurableObjectStore implements StorePort {
+  constructor(
+    private readonly namespace: DurableObjectNamespace<RelayStoreObject>,
+  ) {}
+
+  forShard(shard: Shard): ShardStorePort {
+    return new DurableObjectShard(this.namespace, shard);
+  }
+}
+
+class DurableObjectShard implements ShardStorePort {
+  readonly #namespace: DurableObjectNamespace<RelayStoreObject>;
+  readonly #shard: Shard;
+
+  constructor(
+    namespace: DurableObjectNamespace<RelayStoreObject>,
+    shard: Shard,
+  ) {
     this.#namespace = namespace;
+    this.#shard = shard;
   }
 
   /** A new stub each time: one that has thrown may stay broken. */
   get #object(): DurableObjectStub<RelayStoreObject> {
-    return this.#namespace.get(this.#namespace.idFromName("relay"));
+    return this.#namespace.get(
+      this.#namespace.idFromName(shardObjectName(this.#shard)),
+    );
   }
 
-  async createPending(pending: PendingProof): Promise<void> {
-    await this.#object.createPending(pending);
+  async createPending(pending: PendingProof): Promise<boolean> {
+    return this.#object.createPending(pending);
   }
 
   async completeEnrollment(
@@ -43,7 +64,7 @@ export class DurableObjectStore implements StorePort {
     return this.#object.completeEnrollment(input);
   }
 
-  async completeRotation(input: CompleteRotation): Promise<CompletionResult> {
+  async completeRotation(input: CompleteRotation): Promise<RotationResult> {
     return this.#object.completeRotation(input);
   }
 

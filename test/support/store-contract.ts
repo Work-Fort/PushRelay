@@ -6,6 +6,8 @@ import type {
   Registration,
   SealedToken,
   SecretHash,
+  Shard,
+  ShardStorePort,
   StorePort,
 } from "../../src/core/index.js";
 
@@ -19,16 +21,18 @@ const sealed = (name = "sealed") => unique(name) as SealedToken;
 
 /**
  * What every StorePort has to do. The store may be shared by all tests: each
- * uses its own identifiers.
+ * uses its own identifiers. All but the last ones use a single shard.
  */
 export function describeStoreContract(
   name: string,
   open: () => Promise<StorePort>,
 ): void {
   describe(`${name} store contract`, () => {
-    let store: StorePort;
+    let allShards: StorePort;
+    let store: ShardStorePort;
     beforeAll(async () => {
-      store = await open();
+      allShards = await open();
+      store = allShards.forShard("00" as Shard);
     });
 
     const beginEnrollment = async (): Promise<PendingEnrollment> => {
@@ -40,7 +44,7 @@ export function describeStoreContract(
         sealedToken: sealed(),
         expiresAt: later,
       };
-      await store.createPending(pending);
+      expect(await store.createPending(pending)).toBe(true);
       return pending;
     };
 
@@ -72,7 +76,7 @@ export function describeStoreContract(
         sealedToken: sealed(),
         expiresAt: later,
       };
-      await store.createPending(pending);
+      expect(await store.createPending(pending)).toBe(true);
       return pending;
     };
 
@@ -252,8 +256,13 @@ export function describeStoreContract(
           kind: "revoked",
         });
         expect(await completeRotation(rotation, deviceId)).toEqual({
-          kind: "refused",
+          kind: "revoked",
         });
+        const lateRotation = {
+          ...rotation,
+          handleHash: hash("handle"),
+        };
+        expect(await store.createPending(lateRotation)).toBe(false);
         const late = { ...registration, registrationId: unique("registration") };
         expect(await store.createRegistration(late)).toBe(false);
       });
@@ -407,6 +416,54 @@ export function describeStoreContract(
         expect((await store.beginWake(wakeOf(registration))).kind).toBe(
           "started",
         );
+      });
+    });
+
+    describe("shards", () => {
+      it("know nothing of each other", async () => {
+        const other = allShards.forShard("ff" as Shard);
+        const { deviceId, credentialHash } = await enroll();
+        const registration = await register(deviceId);
+        const rotation = await beginRotation(deviceId);
+        const wake = wakeOf(registration);
+        const enrollment = {
+          ...(await beginEnrollment()),
+          deviceId: unique("device"),
+          credentialHash: hash("credential"),
+          now,
+        };
+
+        expect(await other.findDevice(credentialHash)).toBeNull();
+        expect(await other.findGrant(registration.wakeTokenHash, now)).toBeNull();
+        expect(await other.beginWake(wake)).toEqual({ kind: "revoked" });
+        expect(await other.completeEnrollment(enrollment)).toEqual({
+          kind: "refused",
+        });
+        expect(
+          await other.completeRotation({ ...rotation, deviceId, now }),
+        ).toEqual({ kind: "revoked" });
+        expect(await other.createRegistration(registration)).toBe(false);
+        expect(await other.markProviderGone(deviceId, 1)).toBe(false);
+        await other.revokeRegistration(deviceId, registration.registrationId);
+        await other.revokeDevice(deviceId);
+
+        expect(await store.findDevice(credentialHash)).not.toBeNull();
+        expect((await store.beginWake(wake)).kind).toBe("started");
+        expect((await completeRotation(rotation, deviceId)).kind).toBe(
+          "completed",
+        );
+        expect((await store.completeEnrollment(enrollment)).kind).toBe(
+          "completed",
+        );
+      });
+
+      it("have their own used proofs", async () => {
+        const claim = { proofHash: hash("proof"), expiresAt: later, now };
+        expect(await store.claimProof(claim)).toBe(true);
+        const other = allShards.forShard("01" as Shard);
+        expect(await other.claimProof(claim)).toBe(true);
+        expect(await other.claimProof(claim)).toBe(false);
+        expect(await store.claimProof(claim)).toBe(false);
       });
     });
   });

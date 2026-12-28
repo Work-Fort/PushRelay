@@ -6,7 +6,6 @@ import {
   ConfigurationError,
   type ApnsProviderPort,
   type FcmProviderPort,
-  type RateLimiterPort,
   type SecretBoxPort,
 } from "../core/index.js";
 
@@ -24,10 +23,6 @@ export const unconfiguredFcm: FcmProviderPort = {
 export const unconfiguredApns: ApnsProviderPort = {
   provider: "apns",
   send: refuse("APNs"),
-};
-
-export const unconfiguredRateLimiter: RateLimiterPort = {
-  take: refuse("rate limiter"),
 };
 
 export const unconfiguredSecretBox: SecretBoxPort = {

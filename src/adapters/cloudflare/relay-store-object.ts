@@ -12,6 +12,7 @@ import type {
   PendingProof,
   Provider,
   Registration,
+  RotationResult,
   SealedToken,
   SecretHash,
   WakeGrant,
@@ -76,9 +77,10 @@ const sweepIntervalMillis = 60 * 60 * 1000;
 const refused: CompletionResult = { kind: "refused" };
 
 /**
- * The relay's state in the SQLite storage of a Durable Object. An object runs in
- * one place and these methods never await, so nothing can interleave with one;
- * `transactionSync` makes the ones with several writes all-or-nothing.
+ * One shard of the relay's state, in the SQLite storage of a Durable Object. An
+ * object runs in one place and these methods never await, so nothing can
+ * interleave with one; `transactionSync` makes the ones with several writes
+ * all-or-nothing.
  */
 export class RelayStoreObject extends DurableObject {
   readonly #sql: SqlStorage;
@@ -110,12 +112,14 @@ export class RelayStoreObject extends DurableObject {
     });
   }
 
-  createPending(pending: PendingProof): void {
+  createPending(pending: PendingProof): boolean {
     const enrollment = pending.purpose === "enrollment";
-    this.#sql.exec(
+    const created = this.#first(
       `INSERT INTO pending_proofs (handle_hash, challenge_hash, purpose,
          provider, device_id, from_generation, sealed_token, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+       WHERE ?5 IS NULL OR EXISTS (SELECT 1 FROM devices WHERE device_id = ?5)
+       RETURNING handle_hash`,
       pending.handleHash,
       pending.challengeHash,
       pending.purpose,
@@ -125,6 +129,7 @@ export class RelayStoreObject extends DurableObject {
       pending.sealedToken,
       pending.expiresAt,
     );
+    return created !== undefined;
   }
 
   completeEnrollment(input: CompleteEnrollment): CompletionResult {
@@ -159,8 +164,13 @@ export class RelayStoreObject extends DurableObject {
     });
   }
 
-  completeRotation(input: CompleteRotation): CompletionResult {
+  completeRotation(input: CompleteRotation): RotationResult {
     return this.ctx.storage.transactionSync(() => {
+      const exists = this.#first(
+        "SELECT device_id FROM devices WHERE device_id = ?",
+        input.deviceId,
+      );
+      if (!exists) return { kind: "revoked" };
       const pending = this.#first<{ sealed_token: string }>(
         `DELETE FROM pending_proofs
          WHERE handle_hash = ? AND challenge_hash = ? AND expires_at > ?

@@ -10,8 +10,11 @@ import type {
   FinishWake,
   PendingProof,
   Registration,
+  RotationResult,
   SealedToken,
   SecretHash,
+  Shard,
+  ShardStorePort,
   StorePort,
   WakeGrant,
 } from "../../core/index.js";
@@ -32,11 +35,22 @@ interface WakeRow {
 
 const refused: CompletionResult = { kind: "refused" };
 
-/**
- * For tests and local use. No method awaits anything, so each runs as one step
- * and is atomic. Expired entries are ignored but never deleted.
- */
+/** For tests and local use. */
 export class MemoryStore implements StorePort {
+  readonly #shards = new Map<Shard, MemoryShard>();
+
+  forShard(shard: Shard): ShardStorePort {
+    const store = this.#shards.get(shard) ?? new MemoryShard();
+    this.#shards.set(shard, store);
+    return store;
+  }
+}
+
+/**
+ * No method awaits anything, so each runs as one step and is atomic. Expired
+ * entries are ignored but never deleted.
+ */
+class MemoryShard implements ShardStorePort {
   readonly #pending = new Map<SecretHash, PendingProof>();
   readonly #devices = new Map<string, DeviceRow>();
   readonly #registrations = new Map<string, Registration>();
@@ -44,8 +58,12 @@ export class MemoryStore implements StorePort {
   readonly #wakes = new Map<string, Map<SecretHash, WakeRow>>();
   readonly #proofs = new Map<SecretHash, EpochMillis>();
 
-  async createPending(pending: PendingProof): Promise<void> {
+  async createPending(pending: PendingProof): Promise<boolean> {
+    if (pending.purpose === "rotation" && !this.#devices.has(pending.deviceId)) {
+      return false;
+    }
     this.#pending.set(pending.handleHash, pending);
+    return true;
   }
 
   async completeEnrollment(
@@ -74,11 +92,11 @@ export class MemoryStore implements StorePort {
     return { kind: "completed", device };
   }
 
-  async completeRotation(input: CompleteRotation): Promise<CompletionResult> {
+  async completeRotation(input: CompleteRotation): Promise<RotationResult> {
     const pending = this.#pending.get(input.handleHash);
     const row = this.#devices.get(input.deviceId);
+    if (!row) return { kind: "revoked" };
     if (
-      !row ||
       pending?.purpose !== "rotation" ||
       pending.deviceId !== input.deviceId ||
       pending.fromGeneration !== row.device.providerGeneration ||

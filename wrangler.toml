@@ -25,3 +25,11 @@ class_name = "RelayStoreObject"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["RelayStoreObject"]
+
+[[durable_objects.bindings]]
+name = "RATE_LIMITER"
+class_name = "RateLimiterObject"
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["RateLimiterObject"]
