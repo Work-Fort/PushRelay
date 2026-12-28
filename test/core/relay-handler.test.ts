@@ -22,6 +22,7 @@ function createHandler(relayOrigin = origin) {
     rateLimiter: new MemoryRateLimiter(clock),
     secretBox: unconfiguredSecretBox,
     events: { report: () => {} },
+    clientAddress: () => null,
   });
 }
 
@@ -63,10 +64,6 @@ describe("API routes", () => {
       "/v1/token-rotations/complete",
       "/v1/wake",
     ]);
-  });
-
-  it.each(relayPaths)("POST %s isn't implemented yet", async (path) => {
-    await expectProblem(await send("POST", path), 501, "not_implemented");
   });
 
   it.each(relayPaths)("%s refuses other methods", async (path) => {

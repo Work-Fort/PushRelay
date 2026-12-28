@@ -14,7 +14,6 @@ export type RelayErrorCode =
   | "misdirected_request"
   | "rate_limited"
   | "internal"
-  | "not_implemented"
   | "provider_unavailable";
 
 interface ErrorSpec {
@@ -35,7 +34,6 @@ const specs: Record<RelayErrorCode, ErrorSpec> = {
   misdirected_request: { status: 421, title: "Request is for another origin" },
   rate_limited: { status: 429, title: "Rate limited" },
   internal: { status: 500, title: "Internal error" },
-  not_implemented: { status: 501, title: "Not implemented" },
   provider_unavailable: { status: 503, title: "Push provider unavailable" },
 };
 
@@ -44,6 +42,10 @@ const authenticateChallenges: Partial<Record<RelayErrorCode, string>> = {
   invalid_dpop_proof: 'DPoP error="invalid_dpop_proof", algs="EdDSA"',
   invalid_token: 'DPoP error="invalid_token", algs="EdDSA"',
 };
+
+const retryAfter = (seconds: number) => ({
+  "Retry-After": String(Math.max(1, Math.ceil(seconds))),
+});
 
 export class RelayError extends Error {
   override readonly name = "RelayError";
@@ -63,9 +65,14 @@ export class RelayError extends Error {
   }
 
   static rateLimited(retryAfterSeconds: number): RelayError {
-    return new RelayError("rate_limited", {
-      "Retry-After": String(Math.max(1, Math.ceil(retryAfterSeconds))),
-    });
+    return new RelayError("rate_limited", retryAfter(retryAfterSeconds));
+  }
+
+  static providerUnavailable(retryAfterSeconds?: number): RelayError {
+    return new RelayError(
+      "provider_unavailable",
+      retryAfterSeconds === undefined ? {} : retryAfter(retryAfterSeconds),
+    );
   }
 }
 

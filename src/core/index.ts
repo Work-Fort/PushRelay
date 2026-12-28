@@ -1,3 +1,4 @@
+export * from "./crypto/opaque-token.js";
 export * from "./crypto/secret-hash.js";
 export * from "./domain/errors.js";
 export * from "./domain/models.js";
@@ -9,3 +10,7 @@ export {
 } from "./http/relay-handler.js";
 export type { RelayHandler } from "./http/router.js";
 export * from "./ports/index.js";
+export { maxGrantTtlSeconds } from "./service/devices.js";
+export { defaultQuotas, type Quotas } from "./service/limits.js";
+export { pendingTtlMillis } from "./service/pending.js";
+export { authorizeWake } from "./service/wake.js";

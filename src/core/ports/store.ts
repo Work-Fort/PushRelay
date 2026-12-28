@@ -4,6 +4,7 @@ import type {
   PendingProof,
   Registration,
   SecretHash,
+  Shard,
   WakeDestination,
   WakeGrant,
 } from "../domain/models.js";
@@ -29,6 +30,9 @@ export interface CompleteRotation extends CompletePending {
 export type CompletionResult =
   | { readonly kind: "completed"; readonly device: Device }
   | { readonly kind: "refused" };
+
+/** `revoked` if the device doesn't exist any more, whatever the handle. */
+export type RotationResult = CompletionResult | { readonly kind: "revoked" };
 
 export interface ClaimProof {
   /** Hash over the sender key's thumbprint and the proof's jti. */
@@ -72,7 +76,17 @@ export interface FinishWake {
 }
 
 /**
- * Durable state of the relay.
+ * Durable state of the relay, in shards that share nothing. Tokens name their
+ * shard (see `shardOfToken`), so the store itself only ever gets hashes.
+ */
+export interface StorePort {
+  forShard(shard: Shard): ShardStorePort;
+}
+
+/**
+ * One shard: some devices with everything that belongs to them. No operation
+ * needs a second shard. That holds for used proofs too, since a proof is bound to
+ * one wake token by its `ath`.
  *
  * Every method is one atomic, strongly consistent (linearizable) step: it sees
  * everything that finished before it, and of concurrent calls that compete for
@@ -85,9 +99,12 @@ export interface FinishWake {
  *
  * test/support/store-contract.ts has the tests that each implementation passes.
  */
-export interface StorePort {
-  /** Stores a begun enrollment or rotation. */
-  createPending(pending: PendingProof): Promise<void>;
+export interface ShardStorePort {
+  /**
+   * Stores a begun enrollment or rotation. False, without effect, if the device
+   * of a rotation doesn't exist any more.
+   */
+  createPending(pending: PendingProof): Promise<boolean>;
 
   /**
    * Uses up an enrollment's handle and challenge, together and once, and creates
@@ -98,9 +115,9 @@ export interface StorePort {
   /**
    * Uses up a rotation's handle and challenge, puts the proposed token in use
    * and raises the provider generation by one. Refused unless the device still
-   * exists and has the generation at which the rotation began.
+   * has the generation at which the rotation began.
    */
-  completeRotation(input: CompleteRotation): Promise<CompletionResult>;
+  completeRotation(input: CompleteRotation): Promise<RotationResult>;
 
   /** The device of a credential, or null if it is unknown or revoked. */
   findDevice(credentialHash: SecretHash): Promise<Device | null>;

@@ -15,6 +15,8 @@ export default defineConfig({
           name: "worker",
           include: ["test/worker/**/*.test.ts"],
           hookTimeout: 60_000,
+          // Each new Durable Object is a new SQLite file, slow on a busy disk.
+          testTimeout: 30_000,
         },
       },
     ],

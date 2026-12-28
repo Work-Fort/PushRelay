@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 /** Pure packages that need no runtime beyond web standards. */
-const allowedPackages = ["@bufbuild/protobuf", "@workfort/proto"];
+const allowedPackages = ["@bufbuild/protobuf", "@workfort/proto", "jose"];
 
 const sourceFile = /\.[cm]?[jt]sx?$/;
 
