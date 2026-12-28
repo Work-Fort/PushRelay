@@ -1,4 +1,3 @@
-import { importPKCS8, SignJWT } from "jose";
 import {
   ConfigurationError,
   createFixedOriginFetch,
@@ -7,51 +6,13 @@ import {
   type Fetch,
 } from "../../core/index.js";
 import { readAnswer, type Answer } from "./answer.js";
+import type { FcmSigner } from "./signer.js";
 
 const tokenOrigin = "https://oauth2.googleapis.com";
 const scope = "https://www.googleapis.com/auth/firebase.messaging";
 const assertionSeconds = 60 * 60;
 /** A token this close to its end isn't used any more. */
 const marginMillis = 5 * 60 * 1000;
-
-export interface ServiceAccount {
-  readonly projectId: string;
-  readonly clientEmail: string;
-  readonly privateKey: string;
-  readonly privateKeyId: string;
-}
-
-/**
- * Reads the JSON key file of a Google service account. Its URLs are ignored:
- * the relay only ever talks to Google's fixed origins.
- */
-export function parseServiceAccount(json: string): ServiceAccount {
-  let file: Record<string, unknown> | null;
-  try {
-    file = JSON.parse(json);
-  } catch {
-    // Without the cause, whose message quotes the text.
-    throw new ConfigurationError("service account is not JSON");
-  }
-  const read = (name: string): string => {
-    const value = file?.[name];
-    if (typeof value !== "string" || value === "") {
-      throw new ConfigurationError(`service account has no ${name}`);
-    }
-    return value;
-  };
-  const projectId = read("project_id");
-  // It becomes part of a path.
-  if (!/^[a-z][a-z0-9-]*$/.test(projectId)) {
-    throw new ConfigurationError("service account has a malformed project_id");
-  }
-  return {
-    projectId,
-    clientEmail: read("client_email"),
-    privateKey: read("private_key"),
-    privateKeyId: read("private_key_id"),
-  };
-}
 
 export type AccessTokenResult =
   | { readonly kind: "token"; readonly accessToken: string }
@@ -68,7 +29,7 @@ export class AccessTokens {
     null;
 
   constructor(
-    private readonly account: ServiceAccount,
+    private readonly signer: FcmSigner,
     private readonly clock: ClockPort,
     fetch: Fetch,
   ) {
@@ -79,7 +40,8 @@ export class AccessTokens {
     if (this.#cached && this.clock.now() < this.#cached.until) {
       return { kind: "token", accessToken: this.#cached.accessToken };
     }
-    const assertion = await this.#sign();
+    const assertion = await this.#sign(AbortSignal.timeout(timeoutMillis));
+    if (assertion === null) return { kind: "failed", answer: null };
     const now = this.clock.now();
     const answer = await readAnswer(() =>
       this.#fetch("/token", {
@@ -106,21 +68,23 @@ export class AccessTokens {
     if (this.#cached?.accessToken === accessToken) this.#cached = null;
   }
 
-  async #sign(): Promise<string> {
-    const { clientEmail, privateKey, privateKeyId } = this.account;
-    let key: CryptoKey;
-    try {
-      key = await importPKCS8(privateKey, "RS256");
-    } catch {
-      throw new ConfigurationError("service account has an unusable private_key");
-    }
+  /** Null if the signer has an outage. */
+  async #sign(signal: AbortSignal): Promise<string | null> {
     const issuedAt = Math.floor(this.clock.now() / 1000);
-    return new SignJWT({ scope })
-      .setProtectedHeader({ alg: "RS256", typ: "JWT", kid: privateKeyId })
-      .setIssuer(clientEmail)
-      .setAudience(`${tokenOrigin}/token`)
-      .setIssuedAt(issuedAt)
-      .setExpirationTime(issuedAt + assertionSeconds)
-      .sign(key);
+    try {
+      return await this.signer.sign(
+        {
+          iss: this.signer.clientEmail,
+          scope,
+          aud: `${tokenOrigin}/token`,
+          iat: issuedAt,
+          exp: issuedAt + assertionSeconds,
+        },
+        signal,
+      );
+    } catch (error) {
+      if (error instanceof ConfigurationError) throw error;
+      return null;
+    }
   }
 }

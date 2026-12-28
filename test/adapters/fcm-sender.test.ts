@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { FcmSender } from "../../src/adapters/fcm/fcm-sender.js";
+import {
+  createServiceAccountSigner,
+  type FcmSigner,
+} from "../../src/adapters/fcm/signer.js";
 import { ManualClock } from "../../src/adapters/memory/index.js";
 import {
   ConfigurationError,
@@ -27,7 +31,9 @@ const start = Date.parse("2026-12-28T09:00:00Z");
 
 const createSender = async (fetch: (request: Request) => Promise<Response>) =>
   new FcmSender({
-    serviceAccount: (await createServiceAccount()).serviceAccount,
+    signer: createServiceAccountSigner(
+      (await createServiceAccount()).serviceAccount,
+    ),
     androidPackage,
     clock: { now: () => now },
     fetch,
@@ -198,7 +204,7 @@ describe("the service account", () => {
     });
   const open = (serviceAccount: string) =>
     new FcmSender({
-      serviceAccount,
+      signer: createServiceAccountSigner(serviceAccount),
       androidPackage,
       clock: new ManualClock(),
       fetch: google.fetch,
@@ -222,6 +228,36 @@ describe("the service account", () => {
     const error = await bad.send(wake).catch((error: unknown) => error);
     expect(error).toBeInstanceOf(ConfigurationError);
     expect(String(error)).not.toContain("secret");
+  });
+});
+
+describe("a signer outside of this process", () => {
+  const open = async (sign: FcmSigner["sign"]) => {
+    const { serviceAccount } = await createServiceAccount();
+    return new FcmSender({
+      signer: { ...createServiceAccountSigner(serviceAccount), sign },
+      androidPackage,
+      clock: { now: () => now },
+      fetch: google.fetch,
+    });
+  };
+
+  it("gets the claims and a signal to give up, and is all that FCM needs", async () => {
+    const { serviceAccount } = await createServiceAccount();
+    const inner = createServiceAccountSigner(serviceAccount);
+    const signals: AbortSignal[] = [];
+    const remote = await open((claims, signal) => {
+      signals.push(signal);
+      return inner.sign(claims, signal);
+    });
+    expect(await remote.send(wake)).toEqual({ kind: "accepted" });
+    expect(signals).toEqual([expect.any(AbortSignal)]);
+  });
+
+  it("makes sends fail for now while it is unreachable", async () => {
+    const remote = await open(() => Promise.reject(new TypeError("network")));
+    expect(await remote.send(wake)).toEqual({ kind: "unavailable" });
+    expect(google.raw).toEqual([]);
   });
 });
 

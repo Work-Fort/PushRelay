@@ -1,4 +1,5 @@
 import {
+  ConfigurationError,
   createFixedOriginFetch,
   pendingTtlMillis,
   type ClockPort,
@@ -7,25 +8,25 @@ import {
   type PushMessage,
   type PushResult,
 } from "../../core/index.js";
-import {
-  AccessTokens,
-  parseServiceAccount,
-  type ServiceAccount,
-} from "./access-token.js";
+import { AccessTokens } from "./access-token.js";
 import { readAnswer, type Answer } from "./answer.js";
+import type { FcmSigner } from "./signer.js";
 
 const fcmOrigin = "https://fcm.googleapis.com";
 const fcmErrorType = "type.googleapis.com/google.firebase.fcm.v1.FcmError";
-/** `send` makes 4 requests at most, which has to fit in the lease of a wake. */
-const timeoutMillis = 10 * 1000;
+/**
+ * `send` makes 4 requests and asks the signer twice at most, which has to fit in
+ * the lease of a wake.
+ */
+const timeoutMillis = 9 * 1000;
 /** How long FCM keeps a wake for a device that is offline. */
 const wakeTtlSeconds = 24 * 60 * 60;
 /** FCM asks for at least a minute when a quota is exceeded. */
 const quotaRetrySeconds = 60;
 
 export interface FcmConfig {
-  /** The JSON key file of a service account that may send with FCM. */
-  readonly serviceAccount: string;
+  /** Signs for a service account that may send with FCM. */
+  readonly signer: FcmSigner;
   /** The only Android app that gets pushes. */
   readonly androidPackage: string;
   readonly clock: ClockPort;
@@ -38,15 +39,17 @@ export interface FcmConfig {
  */
 export class FcmSender implements FcmProviderPort {
   readonly provider = "fcm";
-  readonly #account: ServiceAccount;
   readonly #accessTokens: AccessTokens;
   readonly #fetch: ReturnType<typeof createFixedOriginFetch>;
 
-  /** Throws a ConfigurationError if the service account can't be read. */
+  /** Throws a ConfigurationError if the signer's project ID is malformed. */
   constructor(private readonly config: FcmConfig) {
-    this.#account = parseServiceAccount(config.serviceAccount);
+    // It becomes part of a path.
+    if (!/^[a-z][a-z0-9-]*$/.test(config.signer.projectId)) {
+      throw new ConfigurationError("FCM signer has a malformed project ID");
+    }
     this.#accessTokens = new AccessTokens(
-      this.#account,
+      config.signer,
       config.clock,
       config.fetch,
     );
@@ -67,7 +70,7 @@ export class FcmSender implements FcmProviderPort {
     }
     const { accessToken } = token;
     const answer = await readAnswer(() =>
-      this.#fetch(`/v1/projects/${this.#account.projectId}/messages:send`, {
+      this.#fetch(`/v1/projects/${this.config.signer.projectId}/messages:send`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${accessToken}`,

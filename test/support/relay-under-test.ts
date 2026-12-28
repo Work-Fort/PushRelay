@@ -4,6 +4,7 @@ import {
   MemoryStore,
 } from "../../src/adapters/memory/index.js";
 import { FcmSender } from "../../src/adapters/fcm/fcm-sender.js";
+import { createServiceAccountSigner } from "../../src/adapters/fcm/signer.js";
 import { AesGcmSecretBox } from "../../src/adapters/webcrypto/aes-gcm-secret-box.js";
 import {
   authorizeWake,
@@ -66,7 +67,7 @@ export async function handleTestRequest(
   const { publicKey, serviceAccount } = await createServiceAccount();
   const google = new FakeGoogle(publicKey);
   const fcm = new FcmSender({
-    serviceAccount,
+    signer: createServiceAccountSigner(serviceAccount),
     androidPackage,
     clock: { now: () => now },
     fetch: google.fetch,

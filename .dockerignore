@@ -1,0 +1,8 @@
+# Only what the Dockerfile copies, so that no local file gets into an image.
+*
+!LICENSE
+!package.json
+!package-lock.json
+!src
+!tsconfig.base.json
+!tsconfig.node.json

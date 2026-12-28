@@ -39,3 +39,25 @@ jobs:
       - run: mise run ci
         env:
           POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
+      - name: Build the container image
+        run: docker build -t push-relay:ci .
+      - name: Start, export from and stop the container
+        env:
+          POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: |
+          key=$(node -p 'crypto.randomBytes(32).toString("base64url")')
+          docker run -d --name relay --network host --read-only \
+            -e RELAY_ORIGIN=https://relay.example.com -e POSTGRES_URL \
+            -e PROVIDER_TOKEN_KEYS="{\"active\":\"ci\",\"keys\":{\"ci\":\"$key\"}}" \
+            push-relay:ci
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors \
+            http://localhost:8080/readyz || { docker logs relay; exit 1; }
+          curl -fsS http://localhost:8080/healthz
+          snapshots=$(mktemp -d)
+          docker run --rm --network host --user "$(id -u):$(id -g)" \
+            -v "$snapshots:/snapshots" -e POSTGRES_URL \
+            push-relay:ci snapshot export /snapshots
+          test "$(ls "$snapshots" | wc -l)" = 256
+          docker stop -t 30 relay
+          docker logs relay
+          test "$(docker inspect -f '{{.State.ExitCode}}' relay)" = 0

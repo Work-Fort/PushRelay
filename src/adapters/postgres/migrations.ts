@@ -146,3 +146,16 @@ export async function migrate(pool: Pool): Promise<void> {
     }
   });
 }
+
+/**
+ * Whether the tables are at least as new as this code needs, on a server that
+ * takes writes. A newer schema is fine: the next version is being rolled out.
+ */
+export async function isSchemaReady(pool: Pool): Promise<boolean> {
+  const { rows } = await pool.query<{ ready: boolean }>(
+    `SELECT NOT pg_is_in_recovery() AND coalesce(max(version), 0) >= $1 AS ready
+     FROM schema_migrations`,
+    [migrations.length],
+  );
+  return rows[0]?.ready === true;
+}
