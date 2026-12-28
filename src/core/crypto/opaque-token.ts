@@ -6,10 +6,20 @@ const pattern = /^pr1_([0-9a-f]{2})_[A-Za-z0-9_-]{43}$/;
 const randomBytes = (length: number) =>
   crypto.getRandomValues(new Uint8Array(length));
 
+function shardOf(byte: number): Shard {
+  return byte.toString(16).padStart(2, "0") as Shard;
+}
+
+/** All 256 shards, in order. */
+export const allShards: readonly Shard[] = Array.from(
+  { length: 256 },
+  (_, index) => shardOf(index),
+);
+
 /** A random one of the 256 shards, "00" to "ff". */
 export function randomShard(): Shard {
   const [byte = 0] = randomBytes(1);
-  return byte.toString(16).padStart(2, "0") as Shard;
+  return shardOf(byte);
 }
 
 /** 256 random bits as base64url. */

@@ -11,6 +11,10 @@ import { createTestRelay } from "../support/relay-under-test.js";
  * then verified by workerd's Web Crypto, not by that of Node.js.
  */
 export function setUpWorkerdRelay(): OpenRelay {
+  return setUpTestWorker().openRelay;
+}
+
+export function setUpTestWorker() {
   const server = createTestHarness({
     root: fileURLToPath(new URL(".", import.meta.url)),
     workers: [{ configPath: "test-relay.wrangler.toml" }],
@@ -20,7 +24,7 @@ export function setUpWorkerdRelay(): OpenRelay {
   });
   afterAll(() => server.close());
 
-  return async () =>
+  const openRelay: OpenRelay = async () =>
     createTestRelay(
       "http://localhost:8787",
       new DurableObjectStore(
@@ -40,4 +44,5 @@ export function setUpWorkerdRelay(): OpenRelay {
         };
       },
     );
+  return { worker: server.getWorker<Env>(), openRelay };
 }

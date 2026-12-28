@@ -12,6 +12,10 @@ class_name = "RelayStoreObject"
 name = "RATE_LIMITER"
 class_name = "RateLimiterObject"
 
+[[durable_objects.bindings]]
+name = "KEY_ROTATION"
+class_name = "KeyRotationObject"
+
 [[migrations]]
 tag = "v1"
-new_sqlite_classes = ["RelayStoreObject", "RateLimiterObject"]
+new_sqlite_classes = ["RelayStoreObject", "RateLimiterObject", "KeyRotationObject"]

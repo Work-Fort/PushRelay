@@ -7,7 +7,6 @@ import {
   MemoryRateLimiter,
   MemoryStore,
 } from "../../src/adapters/memory/index.js";
-import { AesGcmSecretBox } from "../../src/adapters/webcrypto/aes-gcm-secret-box.js";
 import {
   createRelayHandler,
   type PushMessage,
@@ -22,6 +21,7 @@ import {
   type Answer,
   type TestRelay,
 } from "../support/test-relay.js";
+import { openBox } from "../support/keyrings.js";
 
 const origin = "https://relay.example.com";
 
@@ -55,7 +55,7 @@ beforeEach(async () => {
     apns: new FakeApnsProvider(),
     clock,
     rateLimiter: new MemoryRateLimiter(clock),
-    secretBox: await AesGcmSecretBox.create("AQEB".repeat(10) + "AQE"),
+    secretBox: await openBox("k1"),
     events: { report: (event: RelayEvent) => events.push(event) },
     clientAddress: () => "192.0.2.1",
   };

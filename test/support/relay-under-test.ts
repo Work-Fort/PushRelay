@@ -20,12 +20,11 @@ import {
   FakeGoogle,
   fcmAnswer,
 } from "./fake-google.js";
+import { keyring as keyringOf } from "./keyrings.js";
 import type { Answer, Call, TestRelay } from "./test-relay.js";
 
-// Synthetic: 32 equal bytes.
-const secretBoxKey = "AQEB".repeat(10) + "AQE";
-
-export interface Settings extends Pick<Call, "push" | "quotas" | "address"> {
+export interface Settings
+  extends Pick<Call, "push" | "quotas" | "address" | "keyring"> {
   readonly now: number;
   /** Only for `authorizeWake`. */
   readonly authorize?: { readonly shard: Shard; readonly url: string };
@@ -83,7 +82,9 @@ export async function handleTestRequest(
     fcm,
     apns,
     clock: { now: () => now },
-    secretBox: await AesGcmSecretBox.create(secretBoxKey),
+    secretBox: await AesGcmSecretBox.create(
+      settings.keyring ?? keyringOf("k1"),
+    ),
     events: { report: () => {} },
     clientAddress: () => settings.address ?? null,
     ...(settings.quotas ? { quotas: settings.quotas } : {}),
