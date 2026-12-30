@@ -163,6 +163,24 @@ To replace `k1` with `k2`:
 | `429`, `5xx`, timeout | `503`, with `Retry-After` if known |
 | Everything else, such as refused credentials or a `404` without that error | `500`; nothing is invalidated |
 
+## Releases
+
+Every push to `master` runs the [Release workflow](.github/workflows/release.yml). `scripts/release-plan.mjs` takes the version from the commits since the latest tag that change what is released, such as `src/` or a `Dockerfile`:
+
+| Commits | Version |
+|---|---|
+| Any `feat:` | The next minor version. The first release is `v0.1.0`. |
+| Otherwise any `fix:`, `perf:` or `revert:` | The next patch version |
+| Only others | No release |
+| Any breaking change, so with `!` before the colon or a `BREAKING CHANGE:` footer | The workflow fails. To release the next major version, run it by hand with `allow_major_bump` set and `dry_run` cleared. |
+
+A release has:
+
+- the container images `ghcr.io/work-fort/push-relay` and `ghcr.io/work-fort/push-relay-token-broker` for `linux/amd64` and `linux/arm64`, tagged with the version and `latest`. The release notes pin their digests.
+- the bundled Worker, `push-relay-worker-<tag>.tar.gz`, with `SHA256SUMS`.
+
+Run by hand, the workflow is a dry run by default: it checks and builds everything, and publishes nothing. If a run failed halfway, run it again. It continues the same release.
+
 ## License
 
 [Apache-2.0](LICENSE)

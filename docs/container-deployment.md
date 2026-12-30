@@ -18,6 +18,8 @@ docker build -t push-relay .
 docker run --read-only --stop-timeout 30 -p 127.0.0.1:8080:8080 --env-file relay.env push-relay
 ```
 
+Each [release](../README.md#releases) also has the image ready to run, as `ghcr.io/work-fort/push-relay`. Use the digest in the release notes to pin it.
+
 The image has no secret and no configuration in it. It runs as user 1000, needs no writable file system, and listens with plain HTTP on port 8080. TLS has to end at a proxy in front of it.
 
 Each start creates or updates the tables. Several containers may share a database, also with two versions during a rolling update. The database has to be the primary: see [PostgreSQL](../README.md#postgresql).
