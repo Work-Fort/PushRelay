@@ -61,3 +61,21 @@ jobs:
           docker stop -t 30 relay
           docker logs relay
           test "$(docker inspect -f '{{.State.ExitCode}}' relay)" = 0
+      - name: Build the token broker's image
+        run: docker build -f Dockerfile.token-broker -t token-broker:ci .
+      - name: Start and stop the token broker's container
+        run: |
+          key=$(node -p 'crypto.randomBytes(48).toString("base64url")')
+          docker run -d --name token-broker --read-only -p 127.0.0.1:8081:8080 \
+            -e TOKEN_BROKER_ENVIRONMENT=ci \
+            -e TOKEN_BROKER_CALLER_KEYS="{\"worker\":{\"w1\":\"$key\"}}" \
+            -e TOKEN_BROKER_FCM_SENDER_SA=fcm-sender@example-project.iam.gserviceaccount.com \
+            -e TOKEN_BROKER_NONCE_BUCKET=example-nonces \
+            -e TOKEN_BROKER_STATE_BUCKET=example-state \
+            token-broker:ci
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors \
+            http://localhost:8081/healthz || { docker logs token-broker; exit 1; }
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8081/v1/token)" = 401
+          docker stop -t 30 token-broker
+          docker logs token-broker
+          test "$(docker inspect -f '{{.State.ExitCode}}' token-broker)" = 0

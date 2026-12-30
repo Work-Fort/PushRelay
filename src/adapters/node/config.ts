@@ -5,8 +5,7 @@ import {
   type FcmBrokerConfig,
 } from "../fcm/config.js";
 import type { ClientAddressConfig } from "./client-address.js";
-
-export type Environment = Readonly<Record<string, string | undefined>>;
+import { integer, required, type Environment } from "./environment.js";
 
 export interface ServerConfig {
   /** The relay's public origin, for example "https://relay.example.com". */
@@ -77,25 +76,3 @@ function readFcm(env: Environment): ServerConfig["fcm"] {
 
 export const readPostgresUrl = (env: Environment): string =>
   required(env, "POSTGRES_URL");
-
-function required(env: Environment, name: string): string {
-  const value = env[name];
-  if (!value) throw new ConfigurationError(`${name} is not set`);
-  return value;
-}
-
-function integer(
-  env: Environment,
-  name: string,
-  fallback: number,
-  min: number,
-  max: number,
-): number {
-  const text = env[name];
-  if (!text) return fallback;
-  const value = /^\d{1,9}$/.test(text) ? Number(text) : NaN;
-  if (!(value >= min && value <= max)) {
-    throw new ConfigurationError(`${name} must be from ${min} to ${max}`);
-  }
-  return value;
-}
