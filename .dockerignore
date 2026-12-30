@@ -1,4 +1,4 @@
-# Only what the Dockerfile copies, so that no local file gets into an image.
+# Only what the Dockerfiles copy, so that no local file gets into an image.
 *
 !LICENSE
 !package.json

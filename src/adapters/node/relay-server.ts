@@ -23,6 +23,7 @@ import type { ServerConfig } from "./config.js";
 import { createRequestListener } from "./http-bridge.js";
 import { startPeriodicTask } from "./periodic.js";
 import { createReadiness } from "./readiness.js";
+import { within } from "./within.js";
 
 const cleanupIntervalMillis = 60 * 60 * 1000;
 
@@ -136,26 +137,11 @@ export async function startRelayServer(
       port: (server.address() as AddressInfo).port,
       stop: () => {
         closing = true;
-        return (stopping ??= within(config.shutdownGraceMillis, drain()));
+        return (stopping ??= within(config.shutdownGraceMillis, drain(), false));
       },
     };
   } catch (error) {
     await pool.end();
     throw error;
-  }
-}
-
-async function within(
-  millis: number,
-  work: Promise<boolean>,
-): Promise<boolean> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<boolean>((resolve) => {
-    timer = setTimeout(resolve, millis, false);
-  });
-  try {
-    return await Promise.race([work, timeout]);
-  } finally {
-    clearTimeout(timer);
   }
 }

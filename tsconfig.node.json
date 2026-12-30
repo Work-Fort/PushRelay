@@ -1,5 +1,6 @@
 {
-  // What runs on Node.js instead of in the Worker: the server and its storage.
+  // What runs on Node.js instead of in the Worker: the server and its
+  // storage, and the token broker.
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "lib": ["ES2023"],
@@ -8,5 +9,5 @@
     "rootDir": "src",
     "outDir": "dist-node"
   },
-  "include": ["src/adapters/node", "src/adapters/postgres"]
+  "include": ["src/adapters/node", "src/adapters/postgres", "src/adapters/token-broker"]
 }

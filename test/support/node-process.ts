@@ -19,14 +19,18 @@ const pathOf = (path: string) =>
 
 type Environment = Readonly<Record<string, string>>;
 
-/** Runs the built entrypoint of the container, with only this environment. */
-export function runMain(args: readonly string[], env: Environment) {
+/** Runs a built entrypoint, by default that of the relay's container, with only this environment. */
+export function runMain(
+  args: readonly string[],
+  env: Environment,
+  entrypoint = "adapters/node/main.js",
+) {
   const child = spawn(
     process.execPath,
     [
       "--import",
       pathOf("test/support/fake-google-preload.mjs"),
-      pathOf("dist-node/adapters/node/main.js"),
+      pathOf(`dist-node/${entrypoint}`),
       ...args,
     ],
     { env, stdio: ["ignore", "pipe", "pipe"] },

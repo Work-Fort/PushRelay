@@ -4,5 +4,5 @@
   "compilerOptions": { "lib": ["ES2023"], "types": ["@cloudflare/workers-types"] },
   "include": ["src"],
   // Have their own tsconfig.node.json.
-  "exclude": ["src/adapters/node", "src/adapters/postgres"]
+  "exclude": ["src/adapters/node", "src/adapters/postgres", "src/adapters/token-broker"]
 }

@@ -27,6 +27,7 @@ The FCM sender is tested against a fake of Google's API, not yet with a real Fir
 | `src/adapters/cloudflare/` | Worker entrypoint, with storage, rate limits and the key rotation's cursor in SQLite-backed Durable Objects |
 | `src/adapters/postgres/` | The same storage, rate limits and cursor in PostgreSQL, for Node.js. Not in the Worker. |
 | `src/adapters/node/` | HTTP server and snapshot commands for Node.js, the entrypoint of the `Dockerfile` |
+| `src/adapters/token-broker/` | An optional [token broker](docs/token-broker.md) for Google Cloud, a server of its own and the entrypoint of `Dockerfile.token-broker`. Not in the Worker. |
 | `proto/` | The contract with a token broker, `token.proto`. `npm run generate` makes `src/gen/` from it. |
 | `test/support/fake-token-broker.ts` | A strict token broker for tests, written from the contract alone |
 | `test/postgres/container-rehearsal.test.ts` | A whole switchover from the Worker to the Node.js server |
@@ -82,6 +83,7 @@ mise run check-generated # src/gen/ is what proto/ says
 mise run test
 mise run build           # bundle the Worker, without deploying
 docker build .           # the container image; CI also starts it
+docker build -f Dockerfile.token-broker . # the same for the token broker
 ```
 
 The PostgreSQL tests need a real server. They use that of `POSTGRES_URL`, in schemas of their own that they delete again, for example `POSTGRES_URL=postgres://user:password@localhost:5432/postgres mise run test`. Without it they start a temporary server if `initdb` and `postgres` are in the `PATH`. Otherwise only these tests are skipped, with a message; in CI that is an error.
@@ -110,7 +112,7 @@ Set either `FCM_SERVICE_ACCOUNT` or the four settings of a token broker, and `FC
 
 ## Token broker
 
-Instead of holding a service account's key, the relay can ask a service of yours for access tokens. Use this if several deployments exist of which only one may be active, or if no Google key may exist. Self-hosted relays usually don't need it. This repository has the contract, [`token.proto`](proto/workfort/pushrelay/token/v1/token.proto), and the client, but no such service.
+Instead of holding a service account's key, the relay can ask a service of yours for access tokens. Use this if several deployments exist of which only one may be active, or if no Google key may exist. Self-hosted relays usually don't need it. This repository has the contract, [`token.proto`](proto/workfort/pushrelay/token/v1/token.proto), the client, and a broker for Google Cloud: see [Running the token broker](docs/token-broker.md).
 
 - **Requests** are signed with HMAC-SHA-384 and work once. They say nothing about devices or messages. Redirects are refused.
 - **Tokens stay in memory.** On Cloudflare, one `TokenCoordinatorObject` asks for all isolates, and never uses its storage. The container does the same inside its process. Each has at most one request to the broker open. Several containers each ask for themselves.

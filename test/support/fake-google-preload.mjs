@@ -13,6 +13,9 @@ async function fetchFromTest(input, init) {
     method: "POST",
     headers: {
       "X-Url": request.url,
+      "X-Method": request.method,
+      "Cache-Control": request.headers.get("Cache-Control") ?? "",
+      "Metadata-Flavor": request.headers.get("Metadata-Flavor") ?? "",
       Authorization: request.headers.get("Authorization") ?? "",
       "Content-Type": request.headers.get("Content-Type") ?? "",
     },

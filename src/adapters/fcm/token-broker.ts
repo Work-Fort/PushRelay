@@ -6,11 +6,10 @@ import {
 } from "@bufbuild/protobuf";
 import { timestampMs, type Timestamp } from "@bufbuild/protobuf/wkt";
 import { toWireJsonString } from "@workfort/proto";
-import { fromBase64Url, toBase64Url } from "../../core/crypto/encoding.js";
+import { toBase64Url } from "../../core/crypto/encoding.js";
 import {
   ConfigurationError,
   createFixedOriginFetch,
-  isKeyId,
   OriginEscapeError,
   parseOrigin,
   readTextWithin,
@@ -26,14 +25,17 @@ import {
   TokenResponseSchema,
   type TokenResponse,
 } from "../../gen/workfort/pushrelay/token/v1/token_pb.js";
+import {
+  importCallerKey,
+  isLabel,
+  isObject,
+  readCallerKeys,
+  signedBytes,
+  tokenPath,
+} from "./token-protocol.js";
 import type { TokenGrant, TokenResult } from "./token-source.js";
 
 // The contract is in proto/workfort/pushrelay/token/v1/token.proto.
-const path = "/v1/token";
-const serviceName = "pushrelay-token";
-const protocol = "pushrelay-token-request-v1";
-const keyBytes = 48;
-const maxKeys = 2;
 const maxAnswerBytes = 16 * 1024;
 /** No token lasts longer, plus how far the two clocks may be apart. */
 const maxLifetimeMillis = (60 * 60 + 60) * 1000;
@@ -50,9 +52,6 @@ export interface TokenBrokerConfig {
   readonly environment: string;
   readonly callerKeys: CallerKeys;
 }
-
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
  * Reads {"active":"<key ID>","keys":{"<key ID>":"<key>", ...}} with one or two
@@ -71,22 +70,7 @@ export function parseCallerKeys(json: string): CallerKeys {
   if (!isObject(parsed) || !isObject(parsed["keys"])) {
     throw refuse("has no keys object");
   }
-  const entries = Object.entries(parsed["keys"]);
-  if (entries.length === 0 || entries.length > maxKeys) {
-    throw refuse(`must have 1 or ${maxKeys} keys`);
-  }
-  const keys = new Map<string, Uint8Array<ArrayBuffer>>();
-  for (const [keyId, key] of entries) {
-    if (!isKeyId(keyId)) throw refuse("has a bad key ID");
-    let bytes: Uint8Array<ArrayBuffer> | null = null;
-    try {
-      if (typeof key === "string") bytes = fromBase64Url(key);
-    } catch {
-      // Refused below.
-    }
-    if (bytes?.byteLength !== keyBytes) throw refuse("has a malformed key");
-    keys.set(keyId, bytes);
-  }
+  const keys = readCallerKeys(parsed["keys"], refuse);
   const activeId = parsed["active"];
   if (typeof activeId !== "string" || !keys.has(activeId)) {
     throw refuse("doesn't have its active key");
@@ -100,7 +84,7 @@ export function parseTokenBrokerConfig(settings: {
   readonly environment: string;
   readonly keys: string;
 }): TokenBrokerConfig {
-  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(settings.environment)) {
+  if (!isLabel(settings.environment)) {
     throw new ConfigurationError("token broker environment is malformed");
   }
   return {
@@ -153,7 +137,7 @@ export class TokenBroker {
     let response: Response;
     let text: string | null;
     try {
-      response = await this.#fetch(path, {
+      response = await this.#fetch(tokenPath, {
         method: "POST",
         headers: {
           Authorization: await this.#authorization(body),
@@ -189,31 +173,20 @@ export class TokenBroker {
     const kid = callerKeys.activeId;
     const time = String(Math.floor(this.clock.now() / 1000));
     const nonce = toBase64Url(crypto.getRandomValues(new Uint8Array(24)));
-    const utf8 = new TextEncoder();
-    const bodyHash = await crypto.subtle.digest("SHA-384", utf8.encode(body));
-    const signed = [
-      protocol,
-      serviceName,
-      environment,
-      kid,
-      "POST",
-      path,
-      time,
-      nonce,
-      toBase64Url(new Uint8Array(bodyHash)),
-    ].join("\n");
-    const key = await crypto.subtle.importKey(
-      "raw",
+    const key = await importCallerKey(
       // `parseCallerKeys` made sure that it is there.
       callerKeys.keys.get(kid) as Uint8Array<ArrayBuffer>,
-      { name: "HMAC", hash: "SHA-384" },
-      false,
-      ["sign"],
+      "sign",
     );
+    const signed = await signedBytes({
+      environment,
+      kid,
+      time,
+      nonce,
+      body: new TextEncoder().encode(body),
+    });
     const signature = toBase64Url(
-      new Uint8Array(
-        await crypto.subtle.sign("HMAC", key, utf8.encode(signed)),
-      ),
+      new Uint8Array(await crypto.subtle.sign("HMAC", key, signed)),
     );
     return `PushRelay-HMAC-SHA384 v=1,kid=${kid},ts=${time},nonce=${nonce},sig=${signature}`;
   }
