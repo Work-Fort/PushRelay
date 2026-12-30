@@ -1,6 +1,10 @@
 # The token broker on Node.js. See docs/token-broker.md.
 # Keep the version in step with mise.toml.
-FROM node:22.23.4-slim AS build
+#
+# The first two stages run on the builder's own platform: what they make is only
+# JavaScript, the same for every platform. A dependency with native code would
+# change that.
+FROM --platform=$BUILDPLATFORM node:22.23.4-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -8,7 +12,7 @@ COPY tsconfig.base.json tsconfig.node.json ./
 COPY src ./src
 RUN npm run build:node
 
-FROM node:22.23.4-slim AS dependencies
+FROM --platform=$BUILDPLATFORM node:22.23.4-slim AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund

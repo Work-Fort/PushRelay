@@ -1,0 +1,264 @@
+name: Release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Check and build everything, but publish nothing
+        type: boolean
+        default: true
+      allow_major_bump:
+        description: Allow breaking changes, which release the next major version
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # Unlike the default shell, this one has `pipefail`.
+    shell: bash
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_release: ${{ steps.plan.outputs.should_release }}
+      tag: ${{ steps.plan.outputs.tag }}
+      previous_tag: ${{ steps.plan.outputs.previous_tag }}
+      # What the other jobs go by. A push has no inputs, so it is never a dry run.
+      publish: ${{ steps.plan.outputs.should_release == 'true' && !inputs.dry_run }}
+      dry_run: ${{ inputs.dry_run == true }}
+    steps:
+      - name: Refuse to publish another branch
+        if: ${{ !inputs.dry_run && github.ref != 'refs/heads/master' }}
+        run: |
+          echo "Only master can be released. Use a dry run for other branches." >&2
+          exit 1
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          cache: false
+      - id: plan
+        run: node scripts/release-plan.mjs
+        env:
+          ALLOW_MAJOR_BUMP: ${{ inputs.allow_major_bump == true }}
+
+  ci:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true' || needs.plan.outputs.dry_run == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  tag:
+    needs: [plan, ci]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # To push the tag. This job runs nothing but git.
+          persist-credentials: true
+      - name: Create the tag, unless an earlier run did
+        run: |
+          # The last line is the commit, also for an annotated tag.
+          existing=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -n 1 | cut -f 1)
+          if [ "$existing" = "$GITHUB_SHA" ]; then
+            echo "$TAG is already at $GITHUB_SHA."
+          elif [ -n "$existing" ]; then
+            echo "$TAG is already at another commit, $existing." >&2
+            exit 1
+          else
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git tag -a "$TAG" -m "$TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/$TAG"
+          fi
+
+  containers:
+    needs: [plan, ci, tag]
+    # A dry run skips the tag, which would skip this job too without a status function.
+    if: >-
+      !cancelled() && needs.ci.result == 'success' &&
+      (needs.tag.result == 'success' || needs.plan.outputs.dry_run == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: push-relay
+            dockerfile: Dockerfile
+          - name: push-relay-token-broker
+            dockerfile: Dockerfile.token-broker
+    env:
+      IMAGE: ghcr.io/work-fort/${{ matrix.name }}
+      TAG: ${{ needs.plan.outputs.tag || 'dry-run' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        if: needs.plan.outputs.publish == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Look for the image of an earlier run
+        id: published
+        if: needs.plan.outputs.publish == 'true'
+        # A published version is never replaced, so that its digest stays the same.
+        run: |
+          if digest=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{.Manifest.Digest}}'); then
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: docker/build-push-action@v7
+        id: build
+        if: steps.published.outputs.digest == ''
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: ${{ needs.plan.outputs.publish == 'true' }}
+          tags: |
+            ${{ env.IMAGE }}:${{ env.TAG }}
+            ${{ env.IMAGE }}:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/Work-Fort/PushRelay
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.TAG }}
+            org.opencontainers.image.licenses=Apache-2.0
+      - name: Write down the digest
+        if: needs.plan.outputs.publish == 'true'
+        env:
+          NAME: ${{ matrix.name }}
+          DIGEST: ${{ steps.published.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir digests
+          echo "$IMAGE:$TAG@$DIGEST" | tee "digests/$NAME.txt"
+      - uses: actions/upload-artifact@v7
+        if: needs.plan.outputs.publish == 'true'
+        with:
+          name: digest-${{ matrix.name }}
+          path: digests/
+          if-no-files-found: error
+          overwrite: true
+
+  worker-bundle:
+    needs: [plan, ci, tag]
+    if: >-
+      !cancelled() && needs.ci.result == 'success' &&
+      (needs.tag.result == 'success' || needs.plan.outputs.dry_run == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ needs.plan.outputs.tag || 'dry-run' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.publish == 'true' && format('refs/tags/{0}', needs.plan.outputs.tag) || github.sha }}
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          cache: false
+      - run: npm ci --no-audit --no-fund && npm run build
+      - name: Package the bundle
+        # The same commit gives the same archive. Wrangler's README.md has the
+        # time of the build in it.
+        run: |
+          mkdir bundle
+          tar --create --directory dist --exclude ./README.md \
+            --sort=name --mtime="@$(git log -1 --format=%ct)" \
+            --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX . |
+            gzip --no-name > "bundle/push-relay-worker-$TAG.tar.gz"
+          cd bundle
+          sha256sum "push-relay-worker-$TAG.tar.gz" | tee SHA256SUMS
+          tar --list --verbose --file "push-relay-worker-$TAG.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: worker-bundle
+          path: bundle/
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    needs: [plan, tag, containers, worker-bundle]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      PREVIOUS_TAG: ${{ needs.plan.outputs.previous_tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: worker-bundle
+          path: bundle
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+      - name: Write the release notes
+        run: |
+          {
+            echo '## Changes'
+            echo
+            git log --no-merges --format='- %s (%h)' "${PREVIOUS_TAG:+refs/tags/$PREVIOUS_TAG..}$GITHUB_SHA" --
+            echo
+            echo '## Container images'
+            echo
+            echo 'For `linux/amd64` and `linux/arm64`, pinned by digest:'
+            echo
+            echo '```'
+            cat digests/push-relay.txt digests/push-relay-token-broker.txt
+            echo '```'
+            echo
+            echo '## Worker bundle'
+            echo
+            echo "\`push-relay-worker-$TAG.tar.gz\` is the bundled Cloudflare Worker. Download it with \`SHA256SUMS\` into the same directory, and check it:"
+            echo
+            echo '```sh'
+            echo 'sha256sum --check SHA256SUMS'
+            echo '```'
+          } > notes.md
+          cat notes.md
+      - name: Publish the release, or complete that of an earlier run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          files=("bundle/push-relay-worker-$TAG.tar.gz" bundle/SHA256SUMS)
+          if gh release view "$TAG" > /dev/null; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+            gh release edit "$TAG" --title "$TAG" --notes-file notes.md --draft=false
+          else
+            gh release create "$TAG" "${files[@]}" --verify-tag --title "$TAG" --notes-file notes.md
+          fi
