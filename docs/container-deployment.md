@@ -31,6 +31,7 @@ Environment variables. A missing or malformed one ends the start with a message 
 | Name | Secret | Value |
 |---|---|---|
 | `RELAY_ORIGIN` | | Required. The exact public origin, such as `https://relay.example.com`. |
+| `RELAY_STANDBY` | | `true` or `1` fences this relay off, except for revocations: see [Standby](../README.md#standby). Default: `false`. |
 | `POSTGRES_URL` | yes | Required. Over a network, use TLS with a verified certificate: `?sslmode=verify-full`. |
 | `PROVIDER_TOKEN_KEYS` | yes | Required. The keyring of [Encryption keys](../README.md#encryption-keys). |
 | `FCM_SERVICE_ACCOUNT` | yes | The JSON key file of a service account. See [FCM credentials](#fcm-credentials). |
@@ -77,7 +78,7 @@ Without FCM settings the relay starts, but sends nothing: enrollments and wakes 
 
 With the four settings of a [token broker](../README.md#token-broker), the relay holds no Google key at all. The line `{"type":"listening",…}` says `"fcmMode":"token_broker"` then. A start with a service account as well is refused.
 
-- The broker decides whether this relay may act. Until it says so, every API request gets a `503`. `GET /readyz` doesn't depend on it, so that a broker's outage doesn't take the container out of service.
+- The broker decides whether this relay may wake devices. Until it says so, wakes and new challenges get a `503`. Revocations, new registrations, and the completion of enrollments and token rotations go on without it. `GET /readyz` doesn't depend on it, so that a broker's outage doesn't take the container out of service.
 - The process keeps the token and the permission in memory only, so each start asks again. They are in no snapshot either.
 - Give each deployment a caller key of its own, so that the broker can tell them apart.
 - Keep the clock in sync. The broker refuses requests that are more than 60 seconds old or 5 seconds in the future.
@@ -114,21 +115,21 @@ For a move from a Worker to the container while both work. Clients keep their cr
 
 **Switchover:**
 
-1. Stop all requests to the Worker and its cron trigger, and wait a minute for wakes in progress. Whatever it still accepts after a shard's export is lost, including revocations.
+1. Stop all requests to the Worker and its cron trigger, and wait a minute for wakes in progress. Whatever it still accepts after a shard's export is lost, including revocations. `RELAY_STANDBY` alone isn't enough for this step, because the Worker still accepts revocations then.
 2. Export all 256 shards.
 3. Run `snapshot import`. Go on only if it exits with `0`, and compare the number of `devices` with what you expect.
 4. Start the container, and wait until `GET /readyz` answers `200`.
 5. Check the first `key_rotation` events: `unknownKeyIds` has to be empty and `failedRows` 0. Otherwise the keyring is wrong. Stop, and correct it before clients arrive.
-6. Point the origin at the container. Send a wake to a test device, and make sure that the Worker never serves again.
+6. Point the origin at the container. Send a wake to a test device, and make sure that the Worker never serves again. Deploy it with `RELAY_STANDBY` set as a safeguard against a leftover route: it then sends and grants nothing. A revocation that still reached it would count only there, so remove its routes all the same.
 7. Delete the snapshot files.
 
 **Way back:** before step 6, start the Worker again and drop the new database. After it, the Worker's data is outdated and would accept what was revoked since. So go back with the same procedure in the other direction: stop the container, run `snapshot export`, and import into *empty* Durable Objects.
 
 ### With a token broker
 
-The broker makes sure that two relays never act at once. Between switchover steps 1 and 6, let it give nothing to either side until everything that the old relay got has ended: at most an hour for the token and permission, plus a margin for requests in progress and clock differences. Only then let it activate the container. Wakes are delayed for that long.
+The broker makes sure that two relays never send at once. Between switchover steps 1 and 6, let it give nothing to either side until everything that the old relay got has ended: at most an hour for the token and permission, plus a margin for requests in progress and clock differences. Only then let it activate the container. Wakes are delayed for that long.
 
-Until the end of its permission the old relay may still accept changes, so step 1 is needed all the same. After it, the old relay answers `503`, also to clients whose DNS still points at it and also after a rollback of its code.
+The broker stops only wakes and challenges. The old relay still accepts registrations and completions into its own store unless `RELAY_STANDBY` is set, and revocations even then, so step 1 is needed all the same. After the end of its permission it answers wakes with `503`, also to clients whose DNS still points at it and also after a rollback of its code.
 
 ## Recovery when the old relay is unreachable
 
@@ -136,7 +137,7 @@ Without an export there is nothing to move. The relay stores its secrets only as
 
 1. Start the container with an empty database, the same `RELAY_ORIGIN`, and preferably a new keyring.
 2. Point the origin at it, and make sure that the old relay doesn't serve again when it comes back.
-   With a [token broker](../README.md#token-broker), its permission does that: the old relay can't act without it.
+   With a [token broker](../README.md#token-broker), the old relay can't wake devices without its permission. It can still change its own store, so also set `RELAY_STANDBY` on it as soon as you can reach it.
 3. Old device credentials and wake tokens get a `401`. Each device has to enroll again, and register each of its Forts again. Until then, no wakes arrive.
 
 **Don't import an old snapshot to avoid that.** Devices and registrations that were revoked after it would work again, because the new database can't know of the revocations. The import can't detect this: it only keeps out devices whose revocation is in the snapshot or in the database.

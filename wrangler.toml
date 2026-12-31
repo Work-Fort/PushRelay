@@ -14,6 +14,9 @@ enabled = false
 #   wrangler deploy --var RELAY_ORIGIN:https://relay.example.com
 [vars]
 RELAY_ORIGIN = "http://localhost:8787"
+# Fences this deployment off, such as while another one takes over: only
+# revocations go on, and everything else gets a 503. A string, not a boolean.
+# RELAY_STANDBY = "true"
 
 # Secrets are never set here. Use `wrangler secret put <name>`:
 #   PROVIDER_TOKEN_KEYS the keyring that encrypts provider tokens, as JSON:

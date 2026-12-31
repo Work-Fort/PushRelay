@@ -1,5 +1,6 @@
 import {
   advanceKeyRotation,
+  createMisconfiguredHandler,
   createRelayHandler,
   type FcmProviderPort,
   type RelayDeps,
@@ -14,6 +15,7 @@ import { FcmSender } from "../fcm/fcm-sender.js";
 import { createServiceAccountSigner } from "../fcm/signer.js";
 import { TokenGrants } from "../fcm/token-grants.js";
 import { consoleEvents } from "../console-events.js";
+import { readStandby } from "../standby.js";
 import { systemClock } from "../system-clock.js";
 import {
   unconfiguredApns,
@@ -40,6 +42,8 @@ export { TokenCoordinatorObject } from "./token-coordinator-object.js";
 export interface Env extends FcmSettings {
   /** The relay's public origin, for example "https://relay.example.com". */
   readonly RELAY_ORIGIN: string;
+  /** "true" fences this deployment off, except for revocations. */
+  readonly RELAY_STANDBY?: string;
   readonly RELAY_STORE: DurableObjectNamespace<RelayStoreObject>;
   readonly RATE_LIMITER: DurableObjectNamespace<RateLimiterObject>;
   readonly KEY_ROTATION: DurableObjectNamespace<KeyRotationObject>;
@@ -88,34 +92,29 @@ const fcmWithServiceAccount = (env: Env): FcmProviderPort => ({
 
 type FcmPorts = Pick<RelayDeps, "fcm" | "permission">;
 
-/** Without a token broker, nothing needs a permission to act. */
+/**
+ * Without a token broker, nothing needs a permission to act. Throws a
+ * ConfigurationError if the broker's settings are wrong.
+ */
 function fcmPorts(env: Env): FcmPorts {
   if (!usesTokenBroker(env)) {
     return { fcm: fcmWithServiceAccount(env), permission: null };
   }
-  try {
-    if (!tokenGrants || !fcmSender) {
-      const { projectId, androidPackage } = readFcmBrokerConfig(env);
-      tokenGrants = new TokenGrants(
-        projectId,
-        new DurableObjectTokenSource(env.TOKEN_COORDINATOR),
-        systemClock,
-      );
-      fcmSender = new FcmSender({
-        accessTokens: tokenGrants,
-        androidPackage,
-        clock: systemClock,
-        fetch: outgoingFetch,
-      });
-    }
-    return { fcm: fcmSender, permission: tokenGrants };
-  } catch (error) {
-    // Refuses every request that needs a permission, and not only sends.
-    const acquire = async () => {
-      throw error;
-    };
-    return { fcm: unconfiguredFcm, permission: { acquire } };
+  if (!tokenGrants || !fcmSender) {
+    const { projectId, androidPackage } = readFcmBrokerConfig(env);
+    tokenGrants = new TokenGrants(
+      projectId,
+      new DurableObjectTokenSource(env.TOKEN_COORDINATOR),
+      systemClock,
+    );
+    fcmSender = new FcmSender({
+      accessTokens: tokenGrants,
+      androidPackage,
+      clock: systemClock,
+      fetch: outgoingFetch,
+    });
   }
+  return { fcm: fcmSender, permission: tokenGrants };
 }
 
 const secretBox = async (env: Env): Promise<SecretBoxPort> =>
@@ -125,10 +124,21 @@ const secretBox = async (env: Env): Promise<SecretBoxPort> =>
 
 export default {
   async fetch(request, env) {
+    let configured: FcmPorts & Pick<RelayDeps, "standby">;
+    try {
+      configured = { ...fcmPorts(env), standby: readStandby(env) };
+    } catch (error) {
+      // Also for revocations, so that no request hides the mistake.
+      const refuse = createMisconfiguredHandler(error, {
+        origin: env.RELAY_ORIGIN,
+        events: consoleEvents,
+      });
+      return refuse(request);
+    }
     const handle = createRelayHandler({
       origin: env.RELAY_ORIGIN,
       store: new DurableObjectStore(env.RELAY_STORE),
-      ...fcmPorts(env),
+      ...configured,
       apns: unconfiguredApns,
       clock: systemClock,
       rateLimiter: new DurableObjectRateLimiter(env.RATE_LIMITER),

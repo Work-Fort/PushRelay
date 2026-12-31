@@ -43,7 +43,12 @@ import type { ServiceDeps } from "../service/pending.js";
 import { authorizeWake, wake } from "../service/wake.js";
 import { readBody, readCredential } from "./request.js";
 import { emptyResponse, jsonResponse, messageResponse } from "./responses.js";
-import { createRouter, type RelayHandler, type Route } from "./router.js";
+import {
+  createRouter,
+  type RelayHandler,
+  type Route,
+  type RouterOptions,
+} from "./router.js";
 
 export interface RelayDeps {
   /**
@@ -59,10 +64,16 @@ export interface RelayDeps {
   readonly secretBox: SecretBoxPort;
   readonly events: EventPort;
   /**
-   * Needed for every change and every wake, if only one of several deployments
-   * may be active. Null for a relay that is always the only one.
+   * Needed for every wake, if only one of several deployments may be active. Null
+   * for a relay that is always the only one. Nothing else asks for it, so that its
+   * source can fail without keeping anyone from revoking.
    */
   readonly permission: PermissionPort | null;
+  /**
+   * The operator has fenced off this deployment, such as for a move to another
+   * one: it only revokes, and answers everything else with "retry".
+   */
+  readonly standby?: boolean;
   /**
    * The client's IP address, from a source that the client can't choose. Null if
    * it isn't known; all such requests share one quota.
@@ -87,6 +98,12 @@ export const relayPaths = [
 type RelayPath = (typeof relayPaths)[number];
 
 const wakePath = "/v1/wake" satisfies RelayPath;
+
+/** Go on in standby: nobody may be kept from revoking. */
+const revocationPaths: ReadonlySet<RelayPath> = new Set([
+  "/v1/registrations/revoke",
+  "/v1/device/revoke",
+]);
 
 function toProvider(provider: PushProvider): Provider {
   switch (provider) {
@@ -154,10 +171,7 @@ export function createRelayHandler(deps: RelayDeps): RelayHandler {
     return response;
   };
 
-  /**
-   * A route that anyone may call. The permission comes before the credential: a
-   * relay that isn't active may not know a valid one, and has to say "retry".
-   */
+  /** A route that anyone may call. */
   const open =
     (
       handle: (request: Request, services: ServiceDeps) => Promise<Response>,
@@ -167,7 +181,7 @@ export function createRelayHandler(deps: RelayDeps): RelayHandler {
         "manage-address",
         addressKey(deps.clientAddress(request)),
       ]);
-      return permitted((services) => handle(request, services));
+      return handle(request, services);
     };
 
   /** A route for the holder of a device credential. */
@@ -284,6 +298,8 @@ export function createRelayHandler(deps: RelayDeps): RelayHandler {
         "wake-address",
         addressKey(deps.clientAddress(request)),
       ]);
+      // Before the credential: a relay that isn't active may not know a valid one,
+      // and has to say "retry".
       return permitted(async (services) => {
         const authorized = await authorizeWake(services.store, {
           wakeToken: readCredential(request, "DPoP"),
@@ -302,6 +318,34 @@ export function createRelayHandler(deps: RelayDeps): RelayHandler {
     },
   };
 
+  const inStandby: RelayHandler = async () => {
+    throw RelayError.providerUnavailable();
+  };
+  return createRelayRouter(
+    (path) =>
+      deps.standby && !revocationPaths.has(path) ? inStandby : handlers[path],
+    deps,
+  );
+}
+
+/**
+ * Stands in for a relay whose configuration is wrong: every API request fails
+ * with `error`, of which only the name is reported.
+ */
+export function createMisconfiguredHandler(
+  error: unknown,
+  options: RouterOptions,
+): RelayHandler {
+  const refuse: RelayHandler = async () => {
+    throw error;
+  };
+  return createRelayRouter(() => refuse, options);
+}
+
+function createRelayRouter(
+  handlerOf: (path: RelayPath) => RelayHandler,
+  options: RouterOptions,
+): RelayHandler {
   const routes: Route[] = [
     {
       method: "GET",
@@ -310,8 +354,8 @@ export function createRelayHandler(deps: RelayDeps): RelayHandler {
       handle: async () => jsonResponse(200, '{"status":"ok"}'),
     },
     ...relayPaths.map(
-      (path): Route => ({ method: "POST", path, handle: handlers[path] }),
+      (path): Route => ({ method: "POST", path, handle: handlerOf(path) }),
     ),
   ];
-  return createRouter(routes, deps);
+  return createRouter(routes, options);
 }

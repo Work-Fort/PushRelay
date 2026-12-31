@@ -52,12 +52,10 @@ describe("the Worker with a token broker", () => {
     // The first requests of all, so no isolate and no object has a token yet.
     const client = await createClient();
     const answers = await Promise.all(
-      Array.from({ length: burstSize }, () =>
-        client.call("/v1/enrollments/complete"),
-      ),
+      Array.from({ length: burstSize }, () => client.wake("pr1_00_unknown")),
     );
-    // Refused for their content, so they had a permission.
-    expect(new Set(answers.map(({ status }) => status))).toEqual(new Set([409]));
+    // Refused for their credential, so they had a permission.
+    expect(new Set(answers.map(({ status }) => status))).toEqual(new Set([401]));
     expect(broker.requests).toEqual([{ kid: "w1", refreshRejected: false }]);
     expect(broker.minted).toHaveLength(1);
     expect(broker.maxRunning).toBe(1);
