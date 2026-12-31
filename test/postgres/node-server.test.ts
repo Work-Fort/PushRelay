@@ -89,6 +89,24 @@ describePostgres("the server", () => {
     );
   });
 
+  it("only revokes in standby, and stays ready", async () => {
+    const main = run([], { ...env(), RELAY_STANDBY: "1" });
+    const event = await eventOf(main, ({ type }) => type === "listening");
+    expect(event).toMatchObject({ standby: true });
+    const call = async (path: string) => {
+      const { status } = await send(event.port, path, {
+        method: "POST",
+        headers: { Host: "relay.example.com" },
+      });
+      return status;
+    };
+    expect(await call("/v1/enrollments")).toBe(503);
+    expect(await call("/v1/wake")).toBe(503);
+    // Looks at the credential, which is missing.
+    expect(await call("/v1/device/revoke")).toBe(401);
+    expect((await send(event.port, "/readyz")).status).toBe(200);
+  });
+
   it("is ready only with a database that has its tables", async () => {
     const main = run([], env());
     const { port } = await eventOf(main, ({ type }) => type === "listening");
@@ -139,6 +157,7 @@ describe("a wrong start", () => {
     ],
     [["serve"], { PROVIDER_TOKEN_KEYS: "hidden" }, 1, "keyring is not JSON"],
     [["serve"], { RELAY_ORIGIN: "http://hidden.example.com" }, 1, "must use https"],
+    [["serve"], { RELAY_STANDBY: "hidden" }, 1, "RELAY_STANDBY must be"],
     [["snapshot", "import"], {}, 2, "Usage"],
     [["hidden"], {}, 2, "Usage"],
   ])("%j with %j ends, without a secret", async (args, change, code, says) => {

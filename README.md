@@ -99,6 +99,7 @@ Of the Worker. The container has [some more](docs/container-deployment.md#config
 | Name | Kind | Value |
 |---|---|---|
 | `RELAY_ORIGIN` | variable | The exact public origin, such as `https://relay.example.com`. API requests for another origin get a `421`. |
+| `RELAY_STANDBY` | variable | `true` or `1` fences this deployment off: see [Standby](#standby). Unset, empty, `false` or `0`: normal operation. With anything else, every API request gets a `500`. |
 | `PROVIDER_TOKEN_KEYS` | secret | The keyring that encrypts provider tokens at rest. See below. |
 | `FCM_SERVICE_ACCOUNT` | secret | The JSON key file of a Google service account that may send with FCM. Its project is the only one used. |
 | `FCM_ANDROID_PACKAGE` | variable | The only Android app that gets pushes, such as `com.example.app`. |
@@ -110,16 +111,27 @@ Of the Worker. The container has [some more](docs/container-deployment.md#config
 
 Set either `FCM_SERVICE_ACCOUNT` or the four settings of a token broker, and `FCM_ANDROID_PACKAGE` with both. Without them, Android devices can't enroll or be woken. With both, or with only some of the broker's, every API request gets a `500`: the relay never chooses between them or falls back.
 
+## Standby
+
+With `RELAY_STANDBY` set, a deployment only takes back what it once granted. Use it to fence off one deployment while another one takes over, or before it does.
+
+- `/v1/registrations/revoke` and `/v1/device/revoke` go on as always, so nobody is kept from revoking.
+- Every other API request gets a `503` (`provider_unavailable`): enrollments, token rotations, new registrations and wakes. Credentials aren't looked at, and nothing is used up or sent.
+
+A revocation counts for the store of the deployment that got it, and for no other. So standby doesn't replace stopping all requests while a store is exported: see [Planned switchover](docs/container-deployment.md#planned-switchover).
+
 ## Token broker
 
-Instead of holding a service account's key, the relay can ask a service of yours for access tokens. Use this if several deployments exist of which only one may be active, or if no Google key may exist. Self-hosted relays usually don't need it. This repository has the contract, [`token.proto`](proto/workfort/pushrelay/token/v1/token.proto), the client, and a broker for Google Cloud: see [Running the token broker](docs/token-broker.md).
+Instead of holding a service account's key, the relay can ask a service of yours for access tokens. Use this if several deployments exist of which only one may send, or if no Google key may exist. Self-hosted relays usually don't need it. This repository has the contract, [`token.proto`](proto/workfort/pushrelay/token/v1/token.proto), the client, and a broker for Google Cloud: see [Running the token broker](docs/token-broker.md).
 
 - **Requests** are signed with HMAC-SHA-384 and work once. They say nothing about devices or messages. Redirects are refused.
 - **Tokens stay in memory.** On Cloudflare, one `TokenCoordinatorObject` asks for all isolates, and never uses its storage. The container does the same inside its process. Each has at most one request to the broker open. Several containers each ask for themselves.
-- **Permission to act:** each answer also says until when the relay may change anything. Enrollment, token rotation, registration, revocation and wakes all need that. It is checked before the change, again in the store as the change is saved, and before it is confirmed.
-- **Without a token or permission** the answer is a `503`, with `Retry-After` if the broker gave one, **also for a revocation**. A client must not show a revocation as done until it got a `204`. Nothing is queued, no device is invalidated, and credentials aren't looked at, so a relay that isn't active never calls one unknown.
-- A new process or an evicted object knows nothing. It asks the broker first, and answers `503` if that fails.
-- Rewrapping stored tokens with a new encryption key and deleting what has expired go on without a permission. They change nothing that a client was told.
+- **Permission to wake:** each answer also says until when the relay may wake devices. It is checked before a wake's credentials are looked at, again in the store as each step is saved, and before the wake is confirmed.
+- **Without a token or permission** a wake gets a `503`, with `Retry-After` if the broker gave one. Nothing is queued, no DPoP proof is used up and no device is invalidated. The wake token isn't looked at, so a relay that isn't active never calls one unknown.
+- **Revocations never need the broker.** Neither do new registrations and the completion of enrollments and token rotations. They go straight to the store, also while the broker is down or another deployment is active.
+- **Beginning an enrollment or a token rotation** sends a challenge, for which FCM needs an access token. Without one the answer is a `503`.
+- The broker therefore doesn't keep an inactive relay from changing its own store. To fence that off as well, set [`RELAY_STANDBY`](#standby).
+- A new process or an evicted object knows nothing. It asks the broker before its first wake or challenge, and answers `503` if that fails.
 
 `FCM_TOKEN_BROKER_KEYS` has one or two keys, of which the active one signs:
 

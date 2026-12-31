@@ -64,16 +64,16 @@ describePostgres("the server with a token broker", () => {
     outside?.close();
   });
 
-  it("asks it once for many, and stops without a permission", async () => {
+  it("asks it once for many, and only revokes without a permission", async () => {
     const cold = await Promise.all(
-      Array.from({ length: 30 }, () => client.call("/v1/enrollments/complete")),
+      Array.from({ length: 30 }, () => client.wake("pr1_00_unknown")),
     );
-    expect(new Set(cold.map(({ status }) => status))).toEqual(new Set([409]));
+    expect(new Set(cold.map(({ status }) => status))).toEqual(new Set([401]));
     expect(broker.requests).toHaveLength(1);
     expect(broker.maxRunning).toBe(1);
 
     const { credential } = await client.enroll();
-    const { wakeToken } = await client.register(credential);
+    const { wakeToken, registrationId } = await client.register(credential);
     broker.revoke(broker.minted[0] ?? "");
     const wakes = await Promise.all(
       Array.from({ length: 20 }, () => client.wake(wakeToken)),
@@ -89,12 +89,21 @@ describePostgres("the server with a token broker", () => {
         interval: 500,
       })
       .toBe(503);
-    const revoke = () => client.manage(credential, "/v1/device/revoke");
-    expect((await revoke()).status).toBe(503);
+    // Only wakes need it. Revocations go on, and last.
+    const revoke = (path: string, body = {}) =>
+      client.manage(credential, path, body);
+    const { status } = await revoke("/v1/registrations/revoke", {
+      registration_id: registrationId,
+    });
+    expect(status).toBe(204);
+    expect((await revoke("/v1/device/revoke")).status).toBe(204);
     broker.active = "worker";
     await expect
-      .poll(async () => (await revoke()).status, { timeout: 5_000, interval: 500 })
-      .toBe(204);
+      .poll(async () => (await client.wake(wakeToken)).status, {
+        timeout: 5_000,
+        interval: 500,
+      })
+      .toBe(401);
 
     // Neither in the database nor in the log.
     const { rows } = await pool().query<{ name: string }>(

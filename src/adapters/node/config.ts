@@ -4,12 +4,15 @@ import {
   usesTokenBroker,
   type FcmBrokerConfig,
 } from "../fcm/config.js";
+import { readStandby } from "../standby.js";
 import type { ClientAddressConfig } from "./client-address.js";
 import { integer, required, type Environment } from "./environment.js";
 
 export interface ServerConfig {
   /** The relay's public origin, for example "https://relay.example.com". */
   readonly origin: string;
+  /** Fenced off by the operator, except for revocations. */
+  readonly standby: boolean;
   readonly postgresUrl: string;
   /** The keyring that encrypts provider tokens at rest, as JSON. */
   readonly providerTokenKeys: string;
@@ -44,6 +47,7 @@ export function readServerConfig(env: Environment): ServerConfig {
   }
   return {
     origin: required(env, "RELAY_ORIGIN"),
+    standby: readStandby(env),
     postgresUrl: readPostgresUrl(env),
     providerTokenKeys: required(env, "PROVIDER_TOKEN_KEYS"),
     fcm: readFcm(env),

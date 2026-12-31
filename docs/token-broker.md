@@ -1,6 +1,6 @@
 # Running the token broker
 
-The token broker gives a relay short-lived access tokens that can only send with FCM, so that no relay holds a Google key. It also decides which of several relay deployments may act. Most self-hosted relays need neither: they can use `FCM_SERVICE_ACCOUNT` instead.
+The token broker gives a relay short-lived access tokens that can only send with FCM, so that no relay holds a Google key. It also decides which of several relay deployments may send. It has no say in revocations: see the [README](../README.md#token-broker). Most self-hosted relays need neither: they can use `FCM_SERVICE_ACCOUNT` instead.
 
 It is a small HTTP server for Cloud Run, or anything else on Google Cloud with a metadata server. The contract is [`token.proto`](../proto/workfort/pushrelay/token/v1/token.proto); the relay's side is in the [README](../README.md#token-broker).
 
@@ -52,7 +52,7 @@ Before you go live, send the same signed request twice. The second answer has to
 
 ## The active side
 
-The record in the state bucket says who may act:
+The record in the state bucket says who may send:
 
 ```json
 {"active":"worker","turn":1,"earliest_activation_at":"2026-01-01T00:00:00Z"}

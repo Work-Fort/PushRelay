@@ -27,7 +27,7 @@ import {
   type CallerKeyId,
 } from "../support/fake-token-broker.js";
 import { openBox } from "../support/keyrings.js";
-import { Client, type Answer } from "../support/test-relay.js";
+import { Client, createProof, type Answer } from "../support/test-relay.js";
 
 const origin = "https://relay.example.com";
 const minute = 60_000;
@@ -66,7 +66,7 @@ const hooked = (store: StorePort): StorePort => ({
 
 /** A deployment of the relay. Starting it again forgets what was in memory. */
 async function deploy(kid: CallerKeyId, store: StorePort = new MemoryStore(clock)) {
-  const start = async () => {
+  const start = async (standby: boolean) => {
     const { projectId, androidPackage, broker: config } = readFcmBrokerConfig(
       brokerSettings(kid),
     );
@@ -93,6 +93,7 @@ async function deploy(kid: CallerKeyId, store: StorePort = new MemoryStore(clock
         },
       }),
       permission: grants,
+      standby,
       apns: new FakeApnsProvider(),
       clock,
       rateLimiter: new MemoryRateLimiter(clock),
@@ -101,7 +102,7 @@ async function deploy(kid: CallerKeyId, store: StorePort = new MemoryStore(clock
       clientAddress: () => null,
     });
   };
-  let handle = await start();
+  let handle = await start(false);
   const client = new Client({
     origin,
     store,
@@ -129,8 +130,8 @@ async function deploy(kid: CallerKeyId, store: StorePort = new MemoryStore(clock
   return {
     client,
     store,
-    restart: async () => {
-      handle = await start();
+    restart: async ({ standby = false } = {}) => {
+      handle = await start(standby);
     },
   };
 }
@@ -142,17 +143,20 @@ async function enrollAndRegister({ client }: Deployment) {
 }
 type Enrolled = Awaited<ReturnType<typeof enrollAndRegister>>;
 
+const beginEnrollment = ({ client }: Deployment) =>
+  client.call("/v1/enrollments", {
+    provider: "PUSH_PROVIDER_FCM",
+    provider_token: "another-token",
+  });
+
 /** Every request that changes something, with what is valid for it. */
-async function allChanges({ client }: Deployment, enrolled: Enrolled) {
+async function allChanges(relay: Deployment, enrolled: Enrolled) {
+  const { client } = relay;
   const { credential, registrationId, wakeToken } = enrolled;
   const enrollment = await client.beginEnrollment();
   const rotation = await client.beginRotation(credential);
   return {
-    "begin enrollment": () =>
-      client.call("/v1/enrollments", {
-        provider: "PUSH_PROVIDER_FCM",
-        provider_token: "another-token",
-      }),
+    "begin enrollment": () => beginEnrollment(relay),
     "complete enrollment": () =>
       client.call("/v1/enrollments/complete", enrollment),
     "begin rotation": () =>
@@ -173,7 +177,6 @@ async function allChanges({ client }: Deployment, enrolled: Enrolled) {
     "revoke device": () => client.manage(credential, "/v1/device/revoke"),
   };
 }
-type ChangeName = keyof Awaited<ReturnType<typeof allChanges>>;
 const publicKey = {
   kty: "OKP",
   crv: "Ed25519",
@@ -196,63 +199,178 @@ beforeEach(() => {
   afterSaving = undefined;
 });
 
-describe("without a permission to act", () => {
-  it("nothing changes, from the first request on", async () => {
-    const relay = await deploy("w1");
-    const changes = await allChanges(relay, await enrollAndRegister(relay));
-    const sent = google.sent.length;
-    broker.drain();
-    await relay.restart();
-    for (const change of Object.values(changes)) expectRetry(await change());
-    // Also "retry" and not "unknown" for what another deployment may know.
-    expectRetry(await relay.client.manage("pr1_00_unknown", "/v1/device/revoke"));
-    expectRetry(await relay.client.wake("pr1_00_unknown"));
-    expect(google.sent).toHaveLength(sent);
+const answerAlways = (answer: () => Response | Promise<Response>) =>
+  void broker.answers.push(...Array.from({ length: 20 }, () => answer));
 
-    // Nothing was lost or used up: in this order each is still possible.
-    clock.advance(drainMillis);
-    broker.activate("worker");
-    const { "begin rotation": beginRotation, ...others } = changes;
-    for (const [name, change] of Object.entries(others)) {
-      // Both have ended with their five minutes.
-      const ended = ["complete enrollment", "complete rotation"].includes(name);
-      const { status } = await change();
-      expect([name, status < 300]).toEqual([name, !ended]);
-    }
-    expect((await beginRotation()).status).toBe(401);
+/** Ways in which the broker gives nothing, with the Retry-After of a wake. */
+const outages: [string, () => void, string | null][] = [
+  [
+    "unreachable",
+    () => answerAlways(() => Promise.reject(new TypeError("hidden"))),
+    null,
+  ],
+  [
+    "cold",
+    () => answerAlways(() => new Response("hidden", { status: 503 })),
+    null,
+  ],
+  [
+    "limiting",
+    () => answerAlways(() => brokerError(TokenErrorCode.SLOW_DOWN, 17)),
+    "17",
+  ],
+  ["active for neither side", () => broker.drain(), null],
+];
+
+describe("while the token broker gives nothing", () => {
+  describe.each(outages)("because it is %s", (_name, breakBroker, retryAfter) => {
+    // With the permission of before, which has ended, and with none at all.
+    describe.each(["expired", "restarted"])("to a relay that is %s", (state) => {
+      let relay: Deployment;
+      let enrolled: Enrolled;
+      let changes: Awaited<ReturnType<typeof allChanges>>;
+      let sent: number;
+      beforeEach(async () => {
+        broker.permissionSeconds = 60;
+        relay = await deploy("w1");
+        enrolled = await enrollAndRegister(relay);
+        changes = await allChanges(relay, enrolled);
+        sent = google.sent.length;
+        breakBroker();
+        clock.advance(minute);
+        if (state === "restarted") await relay.restart();
+      });
+
+      it("RevokeDeviceAndRegistrationSucceedWhenTokenBrokerDown", async () => {
+        const { credential, wakeToken } = enrolled;
+        const other = await relay.client.register(credential);
+        const asked = broker.requests.length;
+        expect((await changes["revoke registration"]()).status).toBe(204);
+        expect(broker.requests).toHaveLength(asked);
+
+        // Durably: also for the relay after the outage.
+        const restored = await deploy("w1", relay.store);
+        expect((await changes["revoke device"]()).status).toBe(204);
+        expect(broker.requests).toHaveLength(asked);
+        broker.answers.length = 0;
+        broker.active = "worker";
+        for (const token of [wakeToken, other.wakeToken]) {
+          expect((await restored.client.wake(token)).status).toBe(401);
+        }
+        const again = await restored.client.manage(
+          credential,
+          "/v1/registrations",
+        );
+        expect(again.status).toBe(401);
+        expect(google.sent).toHaveLength(sent);
+      });
+
+      it("CreateRegistrationAndCompletionsSucceedWhenTokenBrokerDown", async () => {
+        const asked = broker.requests.length;
+        expect((await changes.register()).status).toBe(201);
+        const enrollment = await changes["complete enrollment"]();
+        expect(enrollment.status).toBe(200);
+        const { device_credential: credential } = enrollment.body;
+        expect((await relay.client.register(credential)).wakeToken).toBeTruthy();
+        const rotation = await changes["complete rotation"]();
+        expect(rotation.status).toBe(200);
+        expect(rotation.body.provider_generation).toBeTruthy();
+        expect(broker.requests).toHaveLength(asked);
+      });
+
+      it("WakeFailsClosed503WhenTokenBrokerUnavailable", async () => {
+        const { client } = relay;
+        const wakeUrl = `${origin}/v1/wake`;
+        const headers = {
+          DPoP: createProof(enrolled.wakeToken, wakeUrl, clock.now()),
+          "Idempotency-Key": "the-same",
+        };
+        const failed = await client.wake(enrolled.wakeToken, { headers });
+        expectRetry(failed);
+        expect(failed.headers.get("Retry-After")).toBe(retryAfter);
+        // Also "retry" and not "unknown" for what another deployment may know.
+        expectRetry(await client.wake("pr1_00_unknown"));
+        expect(google.sent).toHaveLength(sent);
+
+        // Neither the proof nor the device was used up.
+        clock.advance(20_000);
+        broker.answers.length = 0;
+        broker.active = "worker";
+        const retried = await client.wake(enrolled.wakeToken, { headers });
+        expect(retried.status).toBe(202);
+        expect(google.sent).toHaveLength(sent + 1);
+      });
+
+      it("challenges can't be sent, which is all that needs a token", async () => {
+        expectRetry(await changes["begin enrollment"]());
+        expectRetry(await changes["begin rotation"]());
+        expect(google.sent).toHaveLength(sent);
+      });
+    });
   });
 
-  const saves: [ChangeName, ShardChange][] = [
-    ["begin enrollment", "createPending"],
-    ["complete enrollment", "completeEnrollment"],
-    ["begin rotation", "createPending"],
-    ["complete rotation", "completeRotation"],
-    ["register", "createRegistration"],
-    ["wake", "claimProof"],
-    ["wake", "beginWake"],
-    ["wake", "finishWake"],
-    ["revoke registration", "revokeRegistration"],
-    ["revoke device", "revokeDevice"],
-  ];
+  it("a challenge passes on when to try again", async () => {
+    const relay = await deploy("w1");
+    broker.answers.push(() => brokerError(TokenErrorCode.SLOW_DOWN, 17));
+    const answer = await beginEnrollment(relay);
+    expectRetry(answer);
+    expect(answer.headers.get("Retry-After")).toBe("17");
+  });
+});
 
-  it.each(saves)("%s isn't saved by a late %s", async (name, method) => {
+describe("in standby", () => {
+  it("StandbyModeFencesEnrollmentsAndRegistrationsWhileAllowingRevokes", async () => {
+    const relay = await deploy("w1");
+    const enrolled = await enrollAndRegister(relay);
+    const changes = await allChanges(relay, enrolled);
+    const sent = google.sent.length;
+    const asked = broker.requests.length;
+    const {
+      "revoke registration": revokeRegistration,
+      "revoke device": revokeDevice,
+      ...fenced
+    } = changes;
+
+    await relay.restart({ standby: true });
+    for (const change of Object.values(fenced)) expectRetry(await change());
+    expect(google.sent).toHaveLength(sent);
+    expect(broker.requests).toHaveLength(asked);
+    // Nothing was used up.
+    await relay.restart({ standby: false });
+    for (const name of ["complete enrollment", "register", "wake"] as const) {
+      expect((await fenced[name]()).status).toBeLessThan(300);
+    }
+
+    await relay.restart({ standby: true });
+    expect((await revokeRegistration()).status).toBe(204);
+    expect((await revokeDevice()).status).toBe(204);
+    await relay.restart({ standby: false });
+    expect((await fenced.wake()).status).toBe(401);
+    expect((await fenced.register()).status).toBe(401);
+  });
+});
+
+describe("a permission that ends during a wake", () => {
+  const saves: ShardChange[] = ["claimProof", "beginWake", "finishWake"];
+
+  it.each(saves)("isn't saved by a late %s", async (name) => {
     broker.permissionSeconds = 60;
     const relay = await deploy("w1");
-    const changes = await allChanges(relay, await enrollAndRegister(relay));
-    beforeSaving = { name: method, run: () => clock.advance(minute) };
-    expectRetry(await changes[name]());
+    const { wakeToken } = await enrollAndRegister(relay);
+    beforeSaving = { name, run: () => clock.advance(minute) };
+    expectRetry(await relay.client.wake(wakeToken));
     expect(beforeSaving).toBeUndefined();
     // As if it had never been asked for.
     clock.advance(minute);
-    expect((await changes[name]()).status).toBeLessThan(300);
+    expect((await relay.client.wake(wakeToken)).status).toBe(202);
   });
 
-  it.each(saves)("%s isn't confirmed after a late %s", async (name, method) => {
+  it.each(saves)("isn't confirmed after a late %s", async (name) => {
     broker.permissionSeconds = 60;
     const relay = await deploy("w1");
-    const changes = await allChanges(relay, await enrollAndRegister(relay));
-    afterSaving = { name: method, run: () => clock.advance(minute) };
-    expectRetry(await changes[name]());
+    const { wakeToken } = await enrollAndRegister(relay);
+    afterSaving = { name, run: () => clock.advance(minute) };
+    expectRetry(await relay.client.wake(wakeToken));
     expect(afterSaving).toBeUndefined();
   });
 
@@ -348,17 +466,12 @@ describe("a move to another deployment without an export", () => {
     // While it drains, the old one may still act with what it has.
     broker.drain();
     expect((await old.client.wake(before.wakeToken)).status).toBe(202);
-    expectRetry(await next.client.call("/v1/enrollments"));
+    expectRetry(await beginEnrollment(next));
     expect(() => broker.activate("container")).toThrow();
 
     clock.advance(60 * minute);
-    // Now everything of the old turn has ended, for the token and the changes.
-    for (const change of [
-      () => old.client.wake(before.wakeToken),
-      () => old.client.manage(before.credential, "/v1/device/revoke"),
-    ]) {
-      expectRetry(await change());
-    }
+    // Now everything of the old turn has ended.
+    expectRetry(await old.client.wake(before.wakeToken));
     clock.advance(drainMillis - 60 * minute);
     broker.activate("container");
     const after = await enrollAndRegister(next);
@@ -370,11 +483,10 @@ describe("a move to another deployment without an export", () => {
     for (const restarted of [false, true]) {
       if (restarted) await old.restart();
       clock.advance(minute);
-      for (const { wakeToken, credential } of [before, after]) {
+      for (const { wakeToken } of [before, after]) {
         expectRetry(await old.client.wake(wakeToken));
-        expectRetry(await old.client.manage(credential, "/v1/device/revoke"));
       }
-      expectRetry(await old.client.call("/v1/enrollments"));
+      expectRetry(await beginEnrollment(old));
     }
     // An older version of it, whose key was removed since.
     broker.callers.delete("w1");
@@ -384,6 +496,13 @@ describe("a move to another deployment without an export", () => {
     expect(events.at(-1)).toMatchObject({ reason: "not_authenticated" });
     expect(used).toEqual([]);
     expect((await next.client.wake(after.wakeToken)).status).toBe(202);
+
+    // What the old one knows can still be revoked there.
+    const revoked = await old.client.manage(
+      before.credential,
+      "/v1/device/revoke",
+    );
+    expect(revoked.status).toBe(204);
   });
 
   it("uses no token of an earlier turn after moving back", async () => {

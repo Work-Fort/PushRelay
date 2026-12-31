@@ -87,6 +87,7 @@ async function serve(): Promise<void> {
     port: server.port,
     fcm: config.fcm ? "configured" : "unconfigured",
     fcmMode: config.fcm?.mode ?? null,
+    standby: config.standby,
   });
 }
 

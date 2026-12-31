@@ -1,8 +1,8 @@
 import type { EpochMillis } from "../domain/models.js";
 
-/** This deployment may change its state and send, but only for some time. */
+/** This deployment may wake devices, but only for some time. */
 export interface Permission {
-  /** From then on nothing may be saved or confirmed any more. */
+  /** From then on no wake may be saved, sent or confirmed any more. */
   readonly expiresAt: EpochMillis;
 }
 

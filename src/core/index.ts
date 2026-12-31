@@ -8,6 +8,7 @@ export * from "./http/outbound.js";
 export { parseOrigin } from "./http/origin.js";
 export { readTextWithin } from "./http/read-text.js";
 export {
+  createMisconfiguredHandler,
   createRelayHandler,
   relayPaths,
   type RelayDeps,

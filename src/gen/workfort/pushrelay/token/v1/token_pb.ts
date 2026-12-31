@@ -96,8 +96,8 @@ export type TokenResponse = Message<"workfort.pushrelay.token.v1.TokenResponse">
   turn: bigint;
 
   /**
-   * Until then the relay may change its state: enrollments, registrations,
-   * revocations and wakes. Never after expires_at.
+   * Until then the relay may wake devices. Never after expires_at. Revocations and
+   * the management of devices and registrations don't depend on it.
    *
    * @generated from field: google.protobuf.Timestamp permission_expires_at = 4;
    */

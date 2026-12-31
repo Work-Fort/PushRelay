@@ -3,9 +3,11 @@ import { afterAll, beforeAll } from "vitest";
 import { createTestHarness } from "wrangler";
 import { DurableObjectStore } from "../../src/adapters/cloudflare/durable-object-store.js";
 import type { Env } from "../../src/adapters/cloudflare/worker.js";
+import { MemoryRateLimiter } from "../../src/adapters/memory/index.js";
 import { FakeTokenBroker } from "../support/fake-token-broker.js";
 import { keyring } from "../support/keyrings.js";
 import { startFakeGoogle } from "../support/node-process.js";
+import { createTestRelay, handleTestRequest } from "../support/relay-under-test.js";
 import { Client, type TestRelay } from "../support/test-relay.js";
 
 const origin = "http://localhost:8787";
@@ -70,5 +72,27 @@ export function setUpBrokerWorker(change: Record<string, string> = {}) {
     Object.defineProperty(client, "now", { get: () => Date.now() });
     return client;
   };
-  return { broker, google: () => outside.google, worker, createClient };
+  /**
+   * A client of another relay with the same store and keyring, in this process.
+   * For what the Worker itself refuses to do.
+   */
+  const createSeedingClient = async () =>
+    new Client(
+      createTestRelay(
+        origin,
+        new DurableObjectStore((await worker().getEnv()).RELAY_STORE),
+        async ({ url, init }, settings) =>
+          handleTestRequest(new Request(url, init), origin, settings, {
+            store: new DurableObjectStore((await worker().getEnv()).RELAY_STORE),
+            rateLimiter: new MemoryRateLimiter({ now: () => settings.now }),
+          }),
+      ),
+    );
+  return {
+    broker,
+    google: () => outside.google,
+    worker,
+    createClient,
+    createSeedingClient,
+  };
 }

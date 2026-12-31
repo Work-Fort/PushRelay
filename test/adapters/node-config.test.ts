@@ -14,6 +14,7 @@ describe("the server's configuration", () => {
   it("has defaults that trust no header and send nothing", () => {
     expect(readServerConfig({ ...minimal, CLIENT_IP_HEADER: "" })).toEqual({
       origin: minimal.RELAY_ORIGIN,
+      standby: false,
       postgresUrl: minimal.POSTGRES_URL,
       providerTokenKeys: "hidden",
       fcm: null,
@@ -37,10 +38,26 @@ describe("the server's configuration", () => {
     [{ CLIENT_IP_TRUSTED_HOPS: "2" }],
     [{ CLIENT_IP_HEADER: "X-Forwarded-For", CLIENT_IP_TRUSTED_HOPS: "0" }],
     [{ SHUTDOWN_GRACE_SECONDS: "-1" }],
+    [{ RELAY_STANDBY: "hidden" }],
+    [{ RELAY_STANDBY: "TRUE" }],
   ])("is refused with %j, without its values", (change) => {
     const read = () => readServerConfig({ ...minimal, ...change });
     expect(read).toThrow(ConfigurationError);
     expect(read).not.toThrow(/hidden/);
+  });
+});
+
+describe("RELAY_STANDBY", () => {
+  it.each([
+    [undefined, false],
+    ["", false],
+    ["false", false],
+    ["0", false],
+    ["true", true],
+    ["1", true],
+  ])("%j means %s", (value, standby) => {
+    const config = readServerConfig({ ...minimal, RELAY_STANDBY: value });
+    expect(config.standby).toBe(standby);
   });
 });
 

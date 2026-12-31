@@ -58,6 +58,7 @@ export async function startRelayServer(
     // Before the database is touched, because it also checks the origin.
     const relay = createRelayHandler({
       origin: config.origin,
+      standby: config.standby,
       store,
       fcm,
       permission,
