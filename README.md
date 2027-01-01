@@ -35,7 +35,7 @@ The FCM sender is tested against a fake of Google's API, not yet with a real Fir
 | `test/support/key-rotation-contract.ts` | What rewrapping stored tokens has to do, run against all three |
 | `test/support/snapshot-contract.ts` | What exporting and importing a shard has to do, run against Durable Objects and PostgreSQL |
 | `test/support/relay-contract.ts` | What the whole relay has to do, run on Node.js, in workerd and with PostgreSQL |
-| `test/fixtures/proto-v0.124.0/` | Unchanged copies of `contract-tests/` of [Work-Fort/Proto](https://github.com/Work-Fort/Proto) `v0.124.0` |
+| `test/fixtures/proto-v0.203.0/` | Unchanged copies of `contract-tests/` of [Work-Fort/Proto](https://github.com/Work-Fort/Proto) `v0.203.0` |
 
 The core imports only its own files and an allowlist of pure packages. `scripts/check-core-boundary.mjs` enforces that, and `tsconfig.core.json` checks the core without Node or Cloudflare globals.
 
@@ -47,7 +47,7 @@ Changing the token format, the shard count or the object names orphans everythin
 
 ### PostgreSQL
 
-`src/adapters/postgres/` implements the same ports with PostgreSQL, tested with versions 17 and 18. The server in `src/adapters/node/` uses it, and the `Dockerfile` packages that: see [Running PushRelay as a container](docs/container-deployment.md).
+`src/adapters/postgres/` implements the same ports with PostgreSQL, tested with versions 18 and 19. The server in `src/adapters/node/` uses it, and the `Dockerfile` packages that: see [Running PushRelay as a container](docs/container-deployment.md).
 
 - All shards are in the same tables, with the shard first in every key. A write locks its shard until it has committed, so any number of processes may share the database.
 - Connect to the primary, not to a replica: a replica lags behind, and would accept what was already revoked or used. A failover to a replica that isn't synchronous can lose the latest revocations and used proofs.

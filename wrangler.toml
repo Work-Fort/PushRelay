@@ -2,7 +2,7 @@
 
 name = "push-relay"
 main = "src/adapters/cloudflare/worker.ts"
-compatibility_date = "2026-12-01"
+compatibility_date = "2026-12-17"
 send_metrics = false
 
 # Requests carry credentials in their headers, so nothing about them is stored.

@@ -7,8 +7,9 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import { fileURLToPath, URL } from "node:url";
+// TypeScript 7 has no parser API like this one.
+import ts from "@typescript/typescript6";
 
 /** Pure packages that need no runtime beyond web standards. */
 const allowedPackages = ["@bufbuild/protobuf", "@workfort/proto", "jose"];

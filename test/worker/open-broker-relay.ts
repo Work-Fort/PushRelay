@@ -1,4 +1,4 @@
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 import { afterAll, beforeAll } from "vitest";
 import { createTestHarness } from "wrangler";
 import { DurableObjectStore } from "../../src/adapters/cloudflare/durable-object-store.js";
