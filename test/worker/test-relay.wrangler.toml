@@ -1,7 +1,7 @@
 # The relay with fake providers and a clock that tests can set. Never deployed.
 name = "push-relay-test"
 main = "test-relay.ts"
-compatibility_date = "2026-12-01"
+compatibility_date = "2026-12-17"
 send_metrics = false
 
 [[durable_objects.bindings]]

@@ -1,7 +1,7 @@
 # The real Worker, with a token broker and an FCM that are fakes. Never deployed.
 name = "push-relay-broker-test"
 main = "broker-relay.ts"
-compatibility_date = "2026-12-01"
+compatibility_date = "2026-12-17"
 send_metrics = false
 
 [[durable_objects.bindings]]

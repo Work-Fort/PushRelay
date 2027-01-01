@@ -10,7 +10,7 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=26.0.0"
   },
   "scripts": {
     "build": "wrangler deploy --dry-run --outdir dist",
@@ -25,18 +25,22 @@
   },
   "dependencies": {
     "@bufbuild/protobuf": "^2.17.0",
-    "@workfort/proto": "^0.124.0",
+    "@workfort/proto": "^0.203.0",
     "jose": "^6.3.1",
     "pg": "^8.23.1"
   },
   "devDependencies": {
     "@bufbuild/buf": "1.76.0",
     "@bufbuild/protoc-gen-es": "2.17.0",
-    "@cloudflare/workers-types": "^5.20261223.1",
-    "@types/node": "^22.20.8",
+    "@cloudflare/workers-types": "^5.20261229.1",
+    "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
-    "typescript": "~5.9.3",
+    "@typescript/typescript6": "^6.0.2",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2",
     "wrangler": "^4.177.0"
+  },
+  "overrides": {
+    "ws": "^8.23.4"
   }
 }

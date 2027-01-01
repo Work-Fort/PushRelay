@@ -1,5 +1,6 @@
 import { createHash, createPrivateKey, randomUUID, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { URL } from "node:url";
 import type {
   EpochMillis,
   PushMessage,
@@ -66,7 +67,7 @@ interface DpopStep {
 const readFixture = (name: string) =>
   JSON.parse(
     readFileSync(
-      new URL(`../fixtures/proto-v0.124.0/${name}`, import.meta.url),
+      new URL(`../fixtures/proto-v0.203.0/${name}`, import.meta.url),
       "utf8",
     ),
   );

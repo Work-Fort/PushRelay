@@ -1,4 +1,4 @@
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createTestHarness } from "wrangler";
 import { DurableObjectKeyRotationStore } from "../../src/adapters/cloudflare/durable-object-key-rotation-store.js";

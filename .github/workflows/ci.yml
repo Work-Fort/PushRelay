@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:17
+        image: postgres:19
         env:
           # Only for the tests of this job, which has its own server.
           POSTGRES_PASSWORD: postgres

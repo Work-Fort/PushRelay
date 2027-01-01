@@ -4,7 +4,7 @@
 # The first two stages run on the builder's own platform: what they make is only
 # JavaScript, the same for every platform. A dependency with native code would
 # change that.
-FROM --platform=$BUILDPLATFORM node:22.23.4-slim AS build
+FROM --platform=$BUILDPLATFORM node:26.15.1-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -12,12 +12,12 @@ COPY tsconfig.base.json tsconfig.node.json ./
 COPY src ./src
 RUN npm run build:node
 
-FROM --platform=$BUILDPLATFORM node:22.23.4-slim AS dependencies
+FROM --platform=$BUILDPLATFORM node:26.15.1-slim AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 
-FROM node:22.23.4-slim
+FROM node:26.15.1-slim
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=dependencies /app/node_modules ./node_modules
